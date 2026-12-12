@@ -38,9 +38,10 @@ E-books have no pages of their own: they are laid out on pages as large as
 the window, with text about the size of the terminal's (`text_scale`
 changes it). When the window changes size the book is laid out again and
 the viewer stays at the same point of the text, and a book reopened in a
-window of another size opens at the point of the text it was left at. Page
-numbers change with the layout, so marks and the jump list may point
-elsewhere afterwards.
+window of another size opens at the point of the text it was left at.
+Marks and jumps follow the text at the start of the saved page. The mark
+list labels an old page number with `(saved layout)`. If the text cannot
+be found, the viewer uses the same fraction of the book.
 
 The viewer is a buffer named after the file with 'buftype' `nofile` and
 'filetype' `pdf-view`. Its winbar shows "<file>  <page> / <pages>".
@@ -58,10 +59,11 @@ viewer's own buffer. The position remembered for the next time the PDF is
 opened is the one of the window used last. Floating windows show the same page
 as the viewer.
 
-A PDF opens at the page, fit, zoom and rotation it was left at, also after
-Neovim is restarted: the last 100 are kept in
-`stdpath("state")/pdf-view/positions.json`. Set `remember_position = false`
-to always start on the first page.
+A PDF opens at the page, fit, zoom and rotation it was left at, even after
+restarting Neovim. The viewer keeps these and your named marks for the last
+100 documents in `stdpath("state")/pdf-view/positions.json`. Set
+`remember_position = false` to start on the first page and keep marks in
+memory only.
 
 A password-protected PDF asks for its password with |inputsecret()| when it
 opens. The password is kept until Neovim exits, so reopening the PDF does
@@ -126,6 +128,8 @@ The keys that move, zoom or step between matches accept a count.
                           view
   '{a-z} `{a-z}           go to a mark
   '' ``                   back to where the latest jump started
+  gm                      list your marks and jump to one
+  gM                      pick a mark to remove
   <2-LeftMouse>           open the TeX source at the line the point under
                           the mouse was typeset from: see |pdf-view-synctex|
   d                       show facing pages side by side, or one page at a
@@ -240,10 +244,18 @@ viewer keeps a jump list of where they started: `<C-o>` goes back through
 it, `<C-i>` forward, and `''` swaps with the position before the latest jump.
 Past either end of that list, `<C-o>` and `<C-i>` go on through Vim's own
 |jumplist|, back to the file the document was opened from. Page turns and
-scrolling are not jumps. `m{a-z}` marks the page with its fit, zoom,
-rotation and view, and `'{a-z}` or `` `{a-z} `` goes back to it. Marks and
-the jump list belong to the viewer and stay through |:edit|. A split's view
-of its own (|pdf-view-windows|) starts with a copy of them.
+scrolling are not jumps.
+
+`m{a-z}` marks the page with its fit, zoom, rotation and scroll position.
+`'{a-z}` or `` `{a-z} `` goes back to it. Setting the same letter again
+moves that mark. `gm` lists marks by letter with their page and view settings
+through |vim.ui.select()|. Choose one to jump there. `gM` opens the same
+list to remove a mark without moving.
+
+A split (|pdf-view-windows|) starts with a copy of the marks and jump list.
+Each window keeps its own copy through |:edit|. With `remember_position`
+enabled, the last change to each letter in any window is saved for the next
+time you open the document. The jump list and `''` stay in memory only.
 
                                                              *pdf-view-spread*
 `d` shows two facing pages side by side, and `d` again one page at a time.
@@ -395,7 +407,7 @@ CONFIGURATION                                              *pdf-view-config*
       reload_delay = 200,      -- ms the file must stay quiet before reloading
       winbar = true,           -- page indicator in the winbar
       hide_cursor = true,      -- hide the cursor while a viewer is focused
-      remember_position = true, -- reopen at the last page, also after a restart
+      remember_position = true, -- keep positions and marks across restarts
       mutool = "mutool",
       synctex = "synctex",     -- for |pdf-view-synctex|
       transmission = "auto",   -- "auto" | "file" | "direct"
@@ -454,6 +466,8 @@ CONFIGURATION                                              *pdf-view-config*
         jump_forward = { "<C-i>", "<Tab>" },
         mark = { "m" },          -- then a to z
         goto_mark = { "'", "`" }, -- then a to z, or ' for the latest jump
+        mark_list = { "gm" },
+        mark_delete = { "gM" },
         inverse_search = { "<2-LeftMouse>" }, -- see |pdf-view-synctex|
         spread = { "d" },
         recolor = { "i" },

@@ -1,4 +1,4 @@
---- Where each PDF was being read, kept across Neovim restarts in a JSON file under `stdpath("state")`. Keyed by the
+--- Reading positions and named marks, kept across Neovim restarts in a JSON file under `stdpath("state")`. Keyed by the
 --- absolute path of the PDF; only the `LIMIT` most recently left files are kept.
 local rotation = require("pdf-view.rotation")
 
@@ -6,7 +6,18 @@ local M = {}
 
 --- Where a viewer was left. `layout` is how an e-book (EPUB, FB2, MOBI) was laid out then: its pages follow the window,
 --- so `page` only means a point of its text together with the layout it was a page of.
----@alias PdfView.Remembered { page: integer, mode: PdfView.FitMode, zoom: number, cx: number, cy: number, rotation?: PdfView.Rotation, layout?: PdfView.Layout }
+---@class PdfView.Position
+---@field page integer
+---@field mode PdfView.FitMode
+---@field zoom number
+---@field cx number
+---@field cy number
+---@field rotation? PdfView.Rotation
+---@field layout? PdfView.Layout
+---@field scrolled? boolean the view can extend onto the next page in continuous mode
+
+---@class PdfView.Remembered: PdfView.Position
+---@field marks? table<string, PdfView.Position>
 
 local uv = vim.uv
 
@@ -30,30 +41,28 @@ local function load()
   local data = fd:read("*a")
   fd:close()
   local ok, decoded = pcall(vim.json.decode, data)
-  return ok and type(decoded) == "table" and decoded or {}
+  return ok and type(decoded) == "table" and not vim.islist(decoded) and decoded or {}
+end
+
+local function finite(value)
+  return type(value) == "number" and math.abs(value) < math.huge
 end
 
 --- A position read from the file, or nil when it is missing or malformed. A rotation that is missing (a position
 --- written before pages could be turned) or not one of the four is 0.
 ---@param entry any
----@return PdfView.Remembered?
+---@return PdfView.Position?
 local function sanitize(entry)
   if type(entry) ~= "table" then
     return nil
   end
   local page, mode, zoom, cx, cy = entry.page, entry.mode, entry.zoom, entry.cx, entry.cy
-  if
-    type(page) ~= "number"
-    or page < 1
-    or not MODES[mode]
-    or type(zoom) ~= "number"
-    or type(cx) ~= "number"
-    or type(cy) ~= "number"
-  then
+  if not finite(page) or page < 1 or not MODES[mode] or not finite(zoom) or not finite(cx) or not finite(cy) then
     return nil
   end
   local turned = rotation.valid(entry.rotation) and entry.rotation or 0
   local position = { page = math.floor(page), mode = mode, zoom = zoom, cx = cx, cy = cy, rotation = turned }
+  position.scrolled = entry.scrolled == true or nil
   local size = entry.layout
   if type(size) == "table" and #size == 3 then
     local valid = true
@@ -67,18 +76,37 @@ local function sanitize(entry)
   return position
 end
 
---- The position `path` was left at, if it is remembered.
----@param path string absolute
-function M.get(path)
-  return sanitize(load()[path])
+--- Only named marks belong in the file. A bad mark leaves the other marks and the reading position usable.
+---@return table<string, PdfView.Position>
+local function named_marks(entry)
+  local marks = {}
+  if type(entry) == "table" and type(entry.marks) == "table" then
+    for name, where in pairs(entry.marks) do
+      if type(name) == "string" and name:match("^[a-z]$") then
+        marks[name] = sanitize(where)
+      end
+    end
+  end
+  return marks
 end
 
---- Remember `position` for `path`, dropping the oldest entries past `LIMIT`.
+--- The position and marks of `path`, if remembered.
 ---@param path string absolute
----@param position PdfView.Remembered
-function M.set(path, position)
-  local entries = load()
+---@return PdfView.Remembered?
+function M.get(path)
+  local entry = load()[path]
+  local position = sanitize(entry)
+  if not position then
+    return nil
+  end
+  local marks = named_marks(entry)
+  return vim.tbl_extend("force", position, { marks = next(marks) and marks or nil })
+end
+
+--- Write one file's entry, dropping the oldest entries past `LIMIT`.
+local function save(entries, path, position, marks)
   entries[path] = vim.tbl_extend("force", position, { time = os.time() })
+  entries[path].marks = next(marks) and marks or nil
 
   local paths = vim.tbl_keys(entries)
   if #paths > LIMIT then
@@ -107,15 +135,40 @@ function M.set(path, position)
   vim.fn.mkdir(vim.fs.dirname(target), "p")
   -- write a temp file and rename it, so another Neovim reading the file never sees half of it
   local temp = ("%s.%d.tmp"):format(target, uv.os_getpid())
+  local data = vim.json.encode(entries)
   local fd = io.open(temp, "wb")
   if not fd then
-    return
+    return false
   end
-  fd:write(vim.json.encode(entries))
-  fd:close()
-  if not uv.fs_rename(temp, target) then
+  local written = fd:write(data)
+  if not fd:close() or not written or not uv.fs_rename(temp, target) then
     os.remove(temp)
+    return false
   end
+  return true
+end
+
+--- Saving the reading position must leave marks set or removed in another split alone.
+---@param path string absolute
+---@param position PdfView.Position
+function M.set(path, position)
+  local entries = load()
+  return save(entries, path, position, named_marks(entries[path]))
+end
+
+--- Save a single change as it happens. Each split has its own copy of the marks, which can go stale.
+---@param path string absolute
+---@param name string a to z
+---@param where? PdfView.Position nil to remove the mark
+function M.set_mark(path, name, where)
+  local entries = load()
+  local position = sanitize(entries[path]) or where
+  if not position then
+    return true
+  end
+  local marks = named_marks(entries[path])
+  marks[name] = where
+  return save(entries, path, position, marks)
 end
 
 return M

@@ -46,6 +46,43 @@ describe("positions", function()
     eq("content", positions.get("/a.pdf").mode)
   end)
 
+  it("saves and removes individual marks without replacing the last reading position", function()
+    use("named-marks")
+    local a = { page = 9, mode = "width", zoom = 1.25, cx = 0.6, cy = 0.2, rotation = 90 }
+    local b = { page = 2, mode = "page", zoom = 1, cx = 0.5, cy = 0.5, rotation = 0 }
+    positions.set_mark("/a.pdf", "a", a)
+    positions.set("/a.pdf", b)
+    positions.set_mark("/a.pdf", "b", b)
+    eq({ a = a, b = b }, positions.get("/a.pdf").marks)
+    positions.set_mark("/a.pdf", "b", a)
+    positions.set_mark("/a.pdf", "a", nil)
+    eq(2, positions.get("/a.pdf").page)
+    eq({ b = a }, positions.get("/a.pdf").marks)
+    positions.set_mark("/a.pdf", "b", nil)
+    eq(b, positions.get("/a.pdf"))
+    eq(nil, a.marks, "the position passed in is untouched")
+  end)
+
+  it("reads only valid named marks and ignores the previous jump and nested state", function()
+    use("bad-marks")
+    local good = { page = 4, mode = "content", zoom = 1, cx = 0, cy = 0.5, rotation = 180 }
+    local entry = vim.deepcopy(good)
+    entry.marks = {
+      a = vim.tbl_extend("force", good, { marks = { b = good } }),
+      b = false,
+      c = { page = "3" },
+      d = vim.tbl_extend("force", good, { mode = "unknown" }),
+      ["'"] = good,
+      ["ab"] = good,
+      Z = good,
+    }
+    vim.fn.mkdir(vim.fs.dirname(positions.file), "p")
+    vim.fn.writefile({ vim.json.encode({ ["/a.pdf"] = entry }) }, positions.file)
+    local saved_entry = positions.get("/a.pdf")
+    eq(4, saved_entry.page)
+    eq({ a = good }, saved_entry.marks)
+  end)
+
   it("keeps only the 100 most recently stored files", function()
     use("limit")
     local entries = {}

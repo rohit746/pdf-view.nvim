@@ -38,6 +38,8 @@ local M = {}
 ---@field jump_forward string[] forward through the jump list
 ---@field mark string[] followed by a to z: mark the page, fit, zoom and view
 ---@field goto_mark string[] followed by a to z: go to that mark; doubled (`''`): to where the latest jump started
+---@field mark_list string[] pick a named mark to jump to
+---@field mark_delete string[] pick a named mark to remove
 ---@field inverse_search string[] go to the line of the TeX source that the point under the mouse was typeset from
 --- (SyncTeX)
 ---@field spread string[] show facing pages side by side, or one page at a time (`spread`, or "on" when that is "off")
@@ -57,7 +59,7 @@ local M = {}
 ---@field reload_delay integer ms to wait after the last file event before reloading
 ---@field winbar boolean show "<file> <page> / <pages>" in the window's winbar
 ---@field hide_cursor boolean hide the cursor while a viewer is focused (it would sit on top of the page)
----@field remember_position boolean reopen a PDF at the page, fit and zoom it was left at, also after a restart
+---@field remember_position boolean keep reading positions and named marks across restarts
 ---@field mutool string mutool executable
 ---@field synctex string `synctex` executable, for going between a TeX source and its PDF (SyncTeX)
 ---@field transmission "auto"|"file"|"direct" how images reach the terminal ("auto" is "direct" over SSH)
@@ -153,6 +155,8 @@ local defaults = {
     jump_forward = { "<C-i>", "<Tab>" },
     mark = { "m" },
     goto_mark = { "'", "`" },
+    mark_list = { "gm" },
+    mark_delete = { "gM" },
     inverse_search = { "<2-LeftMouse>" },
     spread = { "d" },
     recolor = { "i" },
