@@ -5,6 +5,7 @@ local config = require("pdf-view.config")
 local cursor = require("pdf-view.cursor")
 local layout = require("pdf-view.layout")
 local mupdf = require("pdf-view.mupdf")
+local positions = require("pdf-view.positions")
 local render = require("pdf-view.render")
 local rotation = require("pdf-view.rotation")
 local search = require("pdf-view.search")
@@ -117,17 +118,7 @@ local function rescan(s)
   end)
 end
 
---- Where a viewer is: its page, fit, zoom, the centre of the view and how far the pages are turned. The jump list and
---- the marks hold these.
----@alias PdfView.Position { page: integer, mode: PdfView.FitMode, zoom: number, cx: number, cy: number, rotation?: PdfView.Rotation }
-
 local JUMP_LIMIT = 100 -- as in Vim
-
----@param s PdfView.Session
----@return PdfView.Position
-local function here(s)
-  return { page = s.target or s.page, mode = s.mode, zoom = s.zoom, cx = s.cx, cy = s.cy, rotation = s.rotation }
-end
 
 --- Go back to `where`, with the fit, zoom and rotation it had.
 ---@param s PdfView.Session
@@ -138,18 +129,35 @@ local function restore(s, where)
   end
   s.mode, s.zoom, s.cx, s.cy = where.mode, where.zoom, where.cx, where.cy
   s.rotation = where.rotation or s.rotation
-  s.scrolled = nil
-  s.target = math.max(1, math.min(where.page, s.count or where.page))
-  show(s, s.target)
+  s.scrolled = where.scrolled
+  session.clamp_view(s)
+  -- A page in a previous layout can be past the end of the current one. Let MuPDF find its text before clamping.
+  s.target_layout = where.layout
+  s.target = where.layout and where.page or math.max(1, math.min(where.page, s.count or where.page))
+  show(s)
 end
 
---- Put the position `where` at the end of the jump list, in place of an older entry for the same page.
+--- Two marks can point to different parts of one page. Ignore the centre when the whole page is fitted, and
+--- allow for the rounding of a position read back from JSON.
+---@param a PdfView.Position
+---@param b PdfView.Position
+local function same_view(a, b)
+  local fitted = a.mode == "page" and a.zoom == 1
+  return a.page == b.page
+    and a.mode == b.mode
+    and math.abs(a.zoom - b.zoom) < 1e-9
+    and a.rotation == b.rotation
+    and (fitted or (math.abs(a.cx - b.cx) < 1e-9 and math.abs(a.cy - b.cy) < 1e-9))
+    and vim.deep_equal(a.layout, b.layout)
+end
+
+--- Put `where` at the end of the jump list, in place of an older entry for the same view.
 ---@param s PdfView.Session
 ---@param where PdfView.Position
 local function push_jump(s, where)
   local jumps = s.jumps
   for index = #jumps, 1, -1 do
-    if jumps[index].page == where.page then
+    if same_view(jumps[index], where) then
       table.remove(jumps, index)
     end
   end
@@ -163,7 +171,7 @@ end
 --- Record a jump that is about to leave the current position: `<C-o>` comes back to it, and so does `''`.
 ---@param s PdfView.Session
 local function record_jump(s)
-  local where = here(s)
+  local where = session.position(s)
   push_jump(s, where)
   s.marks["'"] = where
 end
@@ -178,7 +186,7 @@ local function walk_jumps(s, count)
   local index = s.jump_index
   if count < 0 and index > #jumps then
     -- leaving the end of the list: keep the current position so `<C-i>` can come back to it
-    push_jump(s, here(s))
+    push_jump(s, session.position(s))
     index = #jumps
   end
   -- the entries there are in that direction: after a new jump (`#jumps + 1`) there is none forward
@@ -187,7 +195,7 @@ local function walk_jumps(s, count)
   local rest = math.abs(count) - steps
   if steps > 0 then
     local to = index + (count < 0 and -steps or steps)
-    s.marks["'"] = here(s)
+    s.marks["'"] = session.position(s)
     s.jump_index = to
     restore(s, jumps[to])
   end
@@ -1290,27 +1298,72 @@ local function read_mark(allowed)
   return key
 end
 
+--- Change one named mark in this view and, when enabled, in the state file.
+---@param s PdfView.Session
+---@param name string
+---@param where? PdfView.Position nil to remove it
+local function change_mark(s, name, where)
+  s.marks[name] = where
+  if config.options.remember_position then
+    local ok, saved = pcall(positions.set_mark, s.path, name, where)
+    if not ok or not saved then
+      notify(("could not save the change to mark `%s` on disk"):format(name), vim.log.levels.WARN)
+    end
+  end
+end
+
 ---@param s PdfView.Session
 local function set_mark(s)
-  local name = read_mark("%l")
-  if name then
-    s.marks[name] = here(s)
+  local name = read_mark("[a-z]")
+  if name and not s.closed then
+    change_mark(s, name, session.position(s))
   end
 end
 
 --- Jump to mark a to z, or with `''` (or ``` `` ```) back to where the latest jump started.
 ---@param s PdfView.Session
-local function goto_mark(s)
-  local name = read_mark("[%l'`]")
-  if not name then
-    return
-  end
+---@param name string
+local function jump_to_mark(s, name)
   local where = s.marks[name == "`" and "'" or name]
   if not where then
     return notify(("mark `%s` is not set"):format(name), vim.log.levels.WARN)
   end
   record_jump(s)
   restore(s, where)
+end
+
+--- Keep the positions the picker showed. An asynchronous picker may answer after a mark has been replaced.
+---@param s PdfView.Session
+---@param remove boolean
+local function pick_mark(s, remove)
+  local marks = vim.tbl_extend("force", {}, s.marks)
+  marks["'"] = nil -- the start of the last jump is not a named mark
+  local names = vim.tbl_keys(marks)
+  if #names == 0 then
+    return notify("no marks set in this viewer")
+  end
+  table.sort(names)
+  vim.ui.select(names, {
+    prompt = remove and "Remove mark" or "Go to mark",
+    kind = "pdf-view.marks",
+    format_item = function(name)
+      local where = marks[name]
+      local old = where.layout and not vim.deep_equal(where.layout, s.reflow)
+      return ("%s  p. %d%s%s"):format(name, where.page, old and " (saved layout)" or "", session.view_label(where))
+    end,
+  }, function(name)
+    if not name or s.closed then
+      return
+    end
+    if s.marks[name] ~= marks[name] then
+      return notify(("mark `%s` changed while the list was open"):format(name))
+    end
+    if remove then
+      change_mark(s, name, nil)
+    else
+      jump_to_mark(s, name)
+    end
+  end)
 end
 
 local ACTION_ORDER = {
@@ -1350,6 +1403,8 @@ local ACTION_ORDER = {
   "jump_forward",
   "mark",
   "goto_mark",
+  "mark_list",
+  "mark_delete",
   "inverse_search",
   "spread",
   "recolor",
@@ -1595,7 +1650,26 @@ ACTIONS.mark = {
 
 ACTIONS.goto_mark = {
   desc = "'{a-z}: go to a mark; '' to where the latest jump started",
-  run = goto_mark,
+  run = function(s)
+    local name = read_mark("[a-z'`]")
+    if name and not s.closed then
+      jump_to_mark(s, name)
+    end
+  end,
+}
+
+ACTIONS.mark_list = {
+  desc = "pick a mark and go to it",
+  run = function(s)
+    pick_mark(s, false)
+  end,
+}
+
+ACTIONS.mark_delete = {
+  desc = "pick a mark to remove",
+  run = function(s)
+    pick_mark(s, true)
+  end,
 }
 
 ACTIONS.inverse_search = {

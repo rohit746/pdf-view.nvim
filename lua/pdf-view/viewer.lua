@@ -88,36 +88,19 @@ local function wipe_own_views()
   end
 end
 
---- Where the viewer `s` is, for `resume`: with the layout of an e-book, whose page numbers follow it.
----@param s PdfView.Session
----@return PdfView.Remembered
-local function position(s)
-  local size = s.reflowable and s.laid_out and s.laid_out.size or nil
-  return {
-    page = s.target or s.page,
-    mode = s.mode,
-    zoom = s.zoom,
-    cx = s.cx,
-    cy = s.cy,
-    rotation = s.rotation,
-    layout = size,
-  }
-end
-
 --- What `resume` keeps of the viewer `s`: where it is, its jump list and its marks.
 ---@param s PdfView.Session
 local function kept(s)
-  return vim.tbl_extend("force", position(s), { jumps = s.jumps, jump_index = s.jump_index, marks = s.marks })
+  return vim.tbl_extend("force", session.position(s), { jumps = s.jumps, jump_index = s.jump_index, marks = s.marks })
 end
 
 --- Remember where the viewer `s` is for `:edit`, and in the state file for the next Neovim.
 ---@param s PdfView.Session
 local function leave(s)
-  local where = position(s)
   resume[s.buf] = kept(s)
   -- of several windows on the file (`separate`), the reading position is the one of the window used last
   if config.options.remember_position and (last_entered[s.path] or 0) <= s.entered then
-    pcall(positions.set, s.path, where)
+    pcall(positions.set, s.path, session.position(s))
   end
 end
 
@@ -307,10 +290,11 @@ function M.attach(buf)
     path = path,
     page = last.page or 1,
     mode = last.mode or "page",
-    zoom = math.max(1, math.min(last.zoom or 1, config.options.max_zoom)),
+    zoom = last.zoom or 1,
     rotation = rotation.valid(last.rotation) and last.rotation or 0,
-    cx = math.max(0, math.min(last.cx or 0.5, 1)),
-    cy = math.max(0, math.min(last.cy or 0.5, 1)),
+    cx = last.cx or 0.5,
+    cy = last.cy or 0.5,
+    scrolled = last.scrolled,
     jumps = last.jumps or {},
     jump_index = last.jump_index or 1,
     marks = last.marks or {},
@@ -326,6 +310,7 @@ function M.attach(buf)
     entered = 0,
     closed = false,
   }
+  session.clamp_view(s)
   sessions[buf] = s
   if type(last.layout) == "table" then
     -- the page is one of an e-book laid out this way: the first `show` finds where its text is in the window's
@@ -569,7 +554,7 @@ local function give_own_view(s, win)
   resume[buf] = vim.deepcopy(kept(s))
   local view = M.attach(buf)
   view.home = win
-  view.recolor, view.spread, view.scrolled, view.synced = s.recolor, s.spread, s.scrolled, s.synced
+  view.recolor, view.spread, view.synced = s.recolor, s.spread, s.synced
   view.count, view.reflowable, view.laid_out = s.count, s.reflowable, s.laid_out
   view.last_needle, view.locked = s.last_needle, s.locked
   if s.search then -- the same matches; the current one is the view's own

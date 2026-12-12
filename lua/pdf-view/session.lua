@@ -50,6 +50,7 @@ local NO_HIGHLIGHT = "PdfViewNone"
 ---@field path string absolute path of the PDF
 ---@field page integer page on screen (or being shown)
 ---@field target? integer page requested by the latest navigation key, until it is on screen
+---@field target_layout? PdfView.Layout the layout a mark or jump's page number belongs to, until it is on screen
 ---@field count? integer number of pages
 ---@field reflowable? boolean the document is laid out to the window (EPUB, FB2, MOBI)
 ---@field laid_out? { key: string, size: PdfView.Layout } the layout of the page on screen, for a reflowable document
@@ -126,6 +127,33 @@ local NO_HIGHLIGHT = "PdfViewNone"
 ---@type table<integer, PdfView.Session>
 local sessions = {}
 M.sessions = sessions
+
+--- A reading position, for a mark, a jump or the next time the viewer opens. A book's page number belongs to
+--- the layout it was read in, which can differ from the layout of the window it will be read in next.
+---@param s PdfView.Session
+---@return PdfView.Position
+function M.position(s)
+  return {
+    page = s.target or s.page,
+    mode = s.mode,
+    zoom = s.zoom,
+    cx = s.cx,
+    cy = s.cy,
+    rotation = s.rotation,
+    scrolled = s.scrolled,
+    layout = s.target_layout or (s.reflowable and s.laid_out and s.laid_out.size or nil),
+  }
+end
+
+--- A saved view can come from another configuration or a hand-edited state file. In continuous mode the centre
+--- can lie below the page at the top of the window. Allow up to one extra page, then `render.strip` fits it.
+---@param s PdfView.Session
+function M.clamp_view(s)
+  s.zoom = math.max(1, math.min(s.zoom, config.options.max_zoom))
+  s.scrolled = config.options.continuous and s.scrolled or nil
+  s.cx = math.max(0, math.min(s.cx, 1))
+  s.cy = math.max(0, math.min(s.cy, s.scrolled and 2 or 1))
+end
 
 --- Whether another open viewer shows the file of `s` (a window's own view of it, see `viewer.separate`), and with
 --- `on_screen`, one in a window. They share the file's mutool worker.
@@ -426,6 +454,23 @@ local function set_window_option(win, name, value)
   end
 end
 
+--- Fit, zoom and rotation as shown in the winbar and the list of marks.
+---@param s PdfView.Session|PdfView.Position
+---@return string
+function M.view_label(s)
+  local label = {}
+  if s.mode ~= "page" then
+    label[#label + 1] = s.mode
+  end
+  if s.zoom > 1 then
+    label[#label + 1] = ("%d%%"):format(math.floor(s.zoom * 100 + 0.5))
+  end
+  if s.rotation and s.rotation ~= 0 then
+    label[#label + 1] = ("%d°"):format(s.rotation)
+  end
+  return #label > 0 and "  " .. table.concat(label, " ") or ""
+end
+
 ---@param s PdfView.Session
 ---@param win integer
 local function update_winbar(s, win)
@@ -434,17 +479,6 @@ local function update_winbar(s, win)
   end
   local function escape(text)
     return (text:gsub("%%", "%%%%"))
-  end
-
-  local label = {}
-  if s.mode ~= "page" then
-    label[#label + 1] = s.mode
-  end
-  if s.zoom > 1 then
-    label[#label + 1] = ("%d%%"):format(math.floor(s.zoom * 100 + 0.5))
-  end
-  if s.rotation ~= 0 then
-    label[#label + 1] = ("%d°"):format(s.rotation)
   end
 
   local found = ""
@@ -461,7 +495,7 @@ local function update_winbar(s, win)
     escape(found),
     M.pages_label(s),
     s.count or "?",
-    #label > 0 and escape("  " .. table.concat(label, " ")) or ""
+    escape(M.view_label(s))
   )
   set_window_option(win, "winbar", text)
 end

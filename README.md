@@ -124,9 +124,9 @@ it: each window turns its pages, fits, zooms and rotates them on its own. The ne
 The window that showed the PDF first keeps the viewer's own buffer, and the position remembered for next time is the one
 of the window used last. Floating windows, such as a picker's preview, show the same page as the viewer.
 
-A PDF opens where you left it: the page, fit, zoom and rotation of the last 100 PDFs are kept in
-`stdpath("state")/pdf-view/positions.json`, so this survives restarting Neovim. `remember_position = false` turns it
-off.
+A PDF opens where you left it, even after restarting Neovim. The viewer keeps the page, fit, zoom, rotation and
+[named marks](#jumps-and-marks) of the last 100 documents in `stdpath("state")/pdf-view/positions.json`.
+Set `remember_position = false` to keep positions and marks in memory only.
 
 A password-protected PDF asks for its password when it opens, and the password is kept until Neovim exits, so
 reopening the PDF does not ask again. It reaches `mutool` on standard input, never on a command line where `ps` would
@@ -168,6 +168,8 @@ take a count.
 | `<C-o>` `<C-i>` `<Tab>`      | back / forward through the jump list (takes a count)                            |
 | `m{a-z}`                     | mark the page, with its fit, zoom, rotation and view                            |
 | `'{a-z}` `` `{a-z} ``        | go to a mark; `''` goes back to where the latest jump started                   |
+| `gm`                         | list your marks and jump to one                                                |
+| `gM`                         | pick a mark to remove                                                          |
 | double-click                 | open the TeX source at the line the point was typeset from; see [SyncTeX](#synctex) |
 | `d`                          | show facing pages side by side, or one page at a time; see [Facing pages](#facing-pages) |
 | `i`                          | recolour the pages (dark mode), or stop; see [Dark mode](#dark-mode)            |
@@ -316,9 +318,17 @@ list of where they started, as Vim does for lines. `<C-o>` goes back through it 
 viewer's list, `<C-o>` and `<C-i>` go on through Vim's own jump list, so `<C-o>` goes back to the file the PDF was
 opened from.
 
-`m{a-z}` marks where the viewer is: the page, its fit, zoom, rotation and the centre of the view. `'{a-z}` or
-`` `{a-z} `` goes back to it, as it was. Marks and the jump list belong to the viewer, and they stay through `:edit`.
-A split's view of its own starts with a copy of them.
+Press `ma` to mark a figure, then keep reading. Press `'a` or `` `a `` to return to the figure with the same fit,
+zoom, rotation and scroll position. `<C-o>` takes you back to where you were reading, even on the same page.
+Use any letter from `a` to `z`. Setting the same letter again moves that mark.
+
+`gm` lists your marks by letter through `vim.ui.select`, with the page and view settings for each. Choose one to
+jump there. `gM` opens the same list to remove a mark without moving. Setting or removing a mark leaves the PDF
+itself untouched.
+
+A split starts with a copy of the marks and jump list. Each window keeps its own copy through `:edit`. With
+`remember_position` enabled, the viewer saves the last change to each letter across all splits. The jump list and
+`''` stay in memory only.
 
 ### SyncTeX
 
@@ -359,7 +369,7 @@ require("pdf-view").setup({
   reload_delay = 200,      -- ms the file must stay quiet before reloading
   winbar = true,           -- "<file>   <page> / <pages>" in the window's winbar
   hide_cursor = true,      -- hide the cursor while a viewer is focused (it would sit on top of the page)
-  remember_position = true, -- reopen a PDF at its last page, fit, zoom and rotation, also after restarting Neovim
+  remember_position = true, -- keep reading positions and named marks across restarts
   mutool = "mutool",       -- executable
   synctex = "synctex",     -- executable, for SyncTeX
   transmission = "auto",   -- "file": the terminal reads the PNG itself; "direct": send the bytes (SSH). auto = SSH-aware
@@ -418,6 +428,8 @@ require("pdf-view").setup({
     jump_forward = { "<C-i>", "<Tab>" },
     mark = { "m" },       -- then a to z
     goto_mark = { "'", "`" }, -- then a to z, or ' for the latest jump
+    mark_list = { "gm" },
+    mark_delete = { "gM" },
     inverse_search = { "<2-LeftMouse>" }, -- SyncTeX: to the source of the point under the mouse
     spread = { "d" },
     recolor = { "i" },
@@ -441,8 +453,9 @@ and `:PdfView {file}` take any file MuPDF can open, whatever its extension.
 E-books (EPUB, FB2, MOBI) have no pages of their own: they are laid out on pages as large as the window, with text
 about the size of the terminal's (`text_scale = 1.5` makes it half as large again). When the window changes size the
 book is laid out again and the viewer stays at the same point of the text, and a book reopened in a window of another
-size opens at the point of the text it was left at. Page numbers change with the layout, so marks and the jump list,
-which remember page numbers, may point elsewhere afterwards.
+size opens at the point of the text it was left at. Marks and jumps also follow the text at the start of the saved
+page. If the window size has changed, `gm` labels the old page number with `(saved layout)`. When the text cannot
+be found, the viewer uses the same fraction of the book.
 
 ## Lua API
 
@@ -668,7 +681,7 @@ lua/pdf-view/
   layout.lua      fitting a page into whole terminal cells; zoomed viewports (pure)
   rotation.lua    turning pages a quarter turn: sizes, points, rectangles and destinations on the turned page (pure)
   search.lua      search results: parsing, stepping, highlight strings (pure)
-  positions.lua   where each PDF was left, kept across restarts in stdpath("state")/pdf-view/positions.json
+  positions.lua   reading positions and named marks, kept in stdpath("state")/pdf-view/positions.json
   synctex.lua     running the `synctex` tool (view, edit) and reading what it prints
   mupdf.lua       async wrapper around mutool, and the worker that keeps a document open
   kitty.lua       graphics protocol encoding, tmux passthrough

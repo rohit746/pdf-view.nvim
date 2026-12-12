@@ -5,6 +5,21 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `gm` lists your marks by letter, page and view settings and jumps to the one you choose. `gM` lets you pick a mark
+  to remove. The actions are `mark_list` and `mark_delete`.
+- Marks `a` to `z` survive restarts alongside the reading positions of the last 100 documents. Each split keeps its
+  own marks, and the last change to each letter is saved for next time. Set `remember_position = false` to keep
+  positions and marks in memory only.
+
+### Fixed
+
+- `<C-o>` and `<C-i>` can move between different views of the same page. Marks, jumps and reading positions also
+  restore a continuous view that crosses a page boundary.
+- In e-books, marks and jumps follow the start of the saved page's text when a change of layout moves it to a
+  different page.
+
 ## [0.8.0] - 2026-11-15
 
 ### Added

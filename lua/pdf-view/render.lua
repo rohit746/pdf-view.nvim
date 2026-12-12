@@ -145,6 +145,7 @@ local function present(s, win, png, info, fit, rows)
   end
 
   s.slot, s.page, s.count, s.target = slot, info.page, info.count, nil
+  s.target_layout = nil
   s.last, s.parts = info.last or info.page, info.parts
   s.laid_out = info.layout and { key = table.concat(info.layout, "x"), size = info.layout } or nil
   s.geom = { w = info.width, h = info.height, box = info.content }
@@ -702,6 +703,7 @@ local function show_text_instead(s, win, page, reason)
       display_message(s, win, reason .. "\n\n" .. (text ~= "" and text or "(no text on this page)"))
       s.page_text = reason
       s.page, s.count, s.target = info.page, info.count, nil
+      s.target_layout = nil
       update_winbar(s, win)
       session.announce_page(s)
     end)
@@ -716,6 +718,9 @@ local function show(s, page, opts)
   opts = opts or {}
   if s.closed then
     return
+  end
+  if page then
+    s.target_layout = nil -- an explicit page replaces a pending jump into a different layout
   end
 
   if not terminal.ui_attached() then
@@ -947,10 +952,15 @@ local function show(s, page, opts)
   local content = s.mode == "content"
   -- a reflowable document laid out again has other pages: stay at the same point of the text
   local laid_out = s.laid_out
-  if s.reflowable and not page and laid_out and laid_out.key ~= reflow_key then
-    M.on_reflow(s)
-    s.job = mupdf.info(s.path, wanted, on_info, content, laid_out.size, s.rotation)
-    return
+  if s.reflowable and not page then
+    if laid_out and laid_out.key ~= reflow_key then
+      M.on_reflow(s)
+    end
+    local from = s.target_layout or (laid_out and laid_out.size)
+    if from and table.concat(from, "x") ~= reflow_key then
+      s.job = mupdf.info(s.path, wanted, on_info, content, from, s.rotation)
+      return
+    end
   end
   local known = known_info(s, stamp, wanted)
   if known and (known.content or not content) then
