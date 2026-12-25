@@ -39,6 +39,7 @@ local function setup(opts)
     cell_size = { 10, 20 },
     reload_delay = 50,
     transmission = "file",
+    raw_pixels = false, -- PNGs, which the tests can measure and look into
   }, opts or {}))
   pdf_view._init()
 end
@@ -5106,6 +5107,127 @@ describe("viewer page turns", function()
     press("r")
     settle(s)
     eq(1, #transmitted())
+  end)
+
+  --- Zoom into a page of `name` and run `body(s, finish)` while renders are held back: `finish[n]()` ends the nth.
+  local function holding_renders(name, body)
+    reset()
+    local s = open(make(name, pages(3)))
+    press("4+")
+    idle(s)
+    local finish = {}
+    local render = mupdf.render_clip
+    with_stub(mupdf, "render_clip", function(file, page, clip, out, cb)
+      local index = #finish + 1
+      finish[index] = false
+      render(file, page, clip, out, function(...)
+        local args = { ... }
+        finish[index] = function()
+          cb(unpack(args))
+        end
+      end)
+      return {
+        kill = function()
+          return false -- the worker is busy with it, and finishes it
+        end,
+      }
+    end, function()
+      body(s, finish)
+    end)
+  end
+
+  local function drawn(finish, index)
+    wait_for(function()
+      return finish[index]
+    end, "render " .. index)
+  end
+
+  it("shows a render that was overtaken, on the way to the latest one", function()
+    holding_renders("overtaken", function(s, finish)
+      press("j")
+      press("j")
+      local cy = s.cy
+      drawn(finish, 1)
+      drawn(finish, 2)
+      writes = {}
+      finish[1]()
+      eq(1, #transmitted(), "the first scroll is on screen")
+      eq(cy, s.cy, "the viewer stays where the second one took it")
+      truthy(s.job, "which is still being drawn")
+      finish[2]()
+      eq(2, #transmitted())
+      harness.near(cy, s.cy, 1e-9)
+      eq(nil, s.job)
+    end)
+  end)
+
+  it("does not go back to a render that was overtaken by what is on screen", function()
+    holding_renders("overtaken-late", function(s, finish)
+      press("j")
+      press("j")
+      drawn(finish, 1)
+      drawn(finish, 2)
+      finish[2]()
+      writes = {}
+      finish[1]()
+      eq({}, transmitted())
+    end)
+  end)
+
+  it("says that a page is rendering when it takes a while", function()
+    local render = require("pdf-view.render")
+    with_stub(render, "slow_after", 20, function()
+      holding_renders("slow", function(s, finish)
+        press("j")
+        wait_for(function()
+          return vim.wo.winbar:find("rendering", 1, true) ~= nil
+        end, "the note in the winbar")
+        drawn(finish, 1)
+        finish[1]()
+        eq(nil, vim.wo.winbar:find("rendering", 1, true))
+        eq(nil, s.slow)
+      end)
+    end)
+  end)
+
+  it("hands pages to a local kitty as bare pixels, and as PNGs once it cannot read files", function()
+    reset()
+    local ssh = { vim.env.SSH_CONNECTION, vim.env.SSH_TTY }
+    vim.env.SSH_CONNECTION, vim.env.SSH_TTY = nil, nil
+    setup({ raw_pixels = true, transmission = "auto" })
+    local s = open(make("raw", pages(2)))
+    local path = s.images[s.ids[s.slot]]
+    truthy(path:match("%.rgb$"), path)
+    eq(s.fit.width * s.fit.height * 3, vim.uv.fs_stat(path).size)
+    truthy(sent(("f=24,i=%d,q=2,s=%d,t=f,v=%d;"):format(s.ids[s.slot], s.fit.width, s.fit.height)))
+    idle(s)
+    terminal.probe = { state = "failed", error = "EPERM" }
+    writes = {}
+    terminal.on_fallback()
+    idle(s)
+    terminal.probe = nil
+    vim.env.SSH_CONNECTION, vim.env.SSH_TTY = ssh[1], ssh[2]
+    eq(true, sent("a=t,f=100"), "the page as bytes of a PNG")
+    eq(false, sent("f=24"))
+    setup()
+  end)
+
+  it("keeps the rendered pages under a size, and the latest ones whatever their size", function()
+    local session = require("pdf-view.session")
+    local s = { cache = {}, cache_order = {}, cache_sizes = {} }
+    local made = {}
+    for index = 1, 8 do
+      made[index] = vim.fn.tempname()
+      vim.fn.writefile({ "x" }, made[index])
+      with_stub(vim.uv, "fs_stat", function()
+        return { size = 100 * 1024 * 1024 }
+      end, function()
+        session.remember(s, "page" .. index, made[index])
+      end)
+    end
+    eq({ "page5", "page6", "page7", "page8" }, s.cache_order)
+    eq(nil, vim.uv.fs_stat(made[4]))
+    truthy(vim.uv.fs_stat(made[5]))
   end)
 
   it("sends the bytes of a page only once over SSH", function()

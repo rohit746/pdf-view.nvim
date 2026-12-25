@@ -411,6 +411,7 @@ CONFIGURATION                                              *pdf-view-config*
       mutool = "mutool",
       synctex = "synctex",     -- for |pdf-view-synctex|
       transmission = "auto",   -- "auto" | "file" | "direct"
+      raw_pixels = true,       -- uncompressed pages for a local kitty, Ghostty
       tmux_passthrough = true, -- tmux set -p allow-passthrough on
       placement = "auto",      -- "auto" | "placeholders" | "positioned"
       protocol = "auto",       -- "auto" | "kitty" | "iterm2" | "sixel"

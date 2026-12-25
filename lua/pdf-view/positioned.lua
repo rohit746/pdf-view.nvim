@@ -636,22 +636,24 @@ local function cut(s, pic, part, size, offset)
       os.remove(out)
       return
     end
-    local result = (not err and out or false) --[[@as string|false]]
-    if result and size then
-      -- encoded once, here: printing it again only reads the file
-      local encoded = out:gsub("%.pnm$", ".six")
-      local ok = pcall(function()
-        local data = sixel.encode_file(out, offset and offset[1], offset and offset[2])
-        local file_out = assert(io.open(encoded, "wb"))
-        file_out:write(data)
-        file_out:close()
-      end)
-      os.remove(out)
-      result = ok and encoded or false
+    local function finish(result)
+      crops[name] = result
+      s.dirty = true
+      schedule_check()
     end
-    crops[name] = result
-    s.dirty = true
-    schedule_check()
+    if err or not size then
+      return finish(not err and out or false)
+    end
+    -- encoded once, here: printing it again only reads the file
+    local encoded = out:gsub("%.pnm$", ".six")
+    sixel.encode_later(out, encoded, offset and offset[1] or 0, offset and offset[2] or 0, function(ok)
+      os.remove(out)
+      if s.closed or s.picture ~= pic then
+        os.remove(encoded)
+        return
+      end
+      finish(ok and encoded or false)
+    end)
   end, size)
   return nil
 end

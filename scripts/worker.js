@@ -37,7 +37,9 @@
 //     <rotation>.
 //
 //   ["draw", <page>, <width>, <height>, <out.png>, <recolor>, <rotation>]
-//     Renders a whole page to a PNG of exactly <width> x <height> pixels, stretched to it.
+//     Renders a whole page to a PNG of exactly <width> x <height> pixels, stretched to it. In this and in "render" and
+//     "sheet", an <out> that ends in ".rgb" is written as bare pixels instead, 3 bytes each, row by row without a
+//     header: compressing a PNG takes several times as long as drawing the page.
 //
 //   ["render", <page>, <scale_x>, <scale_y>, <x>, <y>, <width>, <height>, <out.png>, <highlights>, <recolor>,
 //    <rotation>]
@@ -331,6 +333,24 @@ function drawPage(device, number, scaleX, scaleY, offset, highlights, rotation) 
   return notes;
 }
 
+// Write <pixmap>, <width> x <height> pixels of RGB, to <out>: bare pixels when its name ends in ".rgb", else a PNG.
+function save(pixmap, width, height, out) {
+  if (!/\.rgb$/.test(out)) {
+    pixmap.saveAsPNG(out);
+    return;
+  }
+  // MuPDF writes pixels only behind a header (PAM, PNM), which is cut off here
+  var data;
+  if (typeof pixmap.asPAM === "function") {
+    data = pixmap.asPAM();
+  } else {
+    pixmap.saveAsPNM(out);
+    data = readFile(out);
+  }
+  var length = data.getLength();
+  data.slice(length - width * height * 3, length).save(out);
+}
+
 function render(number, scaleX, scaleY, x, y, width, height, out, highlights, how, rotation) {
   var pixmap = new Pixmap(ColorSpace.DeviceRGB, [x, y, x + width, y + height], false);
   pixmap.clear(255);
@@ -338,7 +358,7 @@ function render(number, scaleX, scaleY, x, y, width, height, out, highlights, ho
   var notes = drawPage(device, number, scaleX, scaleY, [0, 0], highlights, rotation);
   device.close();
   recolor(pixmap, how);
-  pixmap.saveAsPNG(out);
+  save(pixmap, width, height, out);
   return notes;
 }
 
@@ -358,7 +378,7 @@ function sheet(width, height, out, how, parts) {
   }
   device.close();
   recolor(pixmap, how);
-  pixmap.saveAsPNG(out);
+  save(pixmap, width, height, out);
   return notes;
 }
 

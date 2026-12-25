@@ -1,6 +1,6 @@
 --- Encoding and sending of Kitty graphics protocol commands.
 ---
---- Pages are uploaded as PNG, shown through a *virtual* placement (`U=1`) and drawn with Unicode
+--- Pages are uploaded as PNG, or as bare pixels that a local terminal reads from a file, shown through a *virtual* placement (`U=1`) and drawn with Unicode
 --- placeholders, so nothing here knows about cursor positions or scrolling.
 local M = {}
 
@@ -35,12 +35,17 @@ function M.wrap(sequence, in_tmux)
   return ESC .. "Ptmux;" .. sequence:gsub(ESC, ESC .. ESC) .. ESC .. "\\"
 end
 
---- Commands that upload the PNG at `path` as image `id`.
+--- Commands that upload the image at `path` as image `id`: a PNG, or with `size` a file of bare RGB pixels.
 ---@param id integer
 ---@param path string
 ---@param mode "file"|"direct" "file" sends the path (local terminal), "direct" sends the bytes (e.g. over SSH)
+---@param size? integer[] `{ width, height }` in pixels, for a file of pixels, which is only ever sent by its path
 ---@return string[]
-function M.transmit(id, path, mode)
+function M.transmit(id, path, mode, size)
+  if size then
+    local keys = { a = "t", f = 24, t = "f", i = id, q = 2, s = size[1], v = size[2] }
+    return { M.sequence(keys, vim.base64.encode(path)) }
+  end
   if mode == "file" then
     return { M.sequence({ a = "t", f = 100, t = "f", i = id, q = 2 }, vim.base64.encode(path)) }
   end

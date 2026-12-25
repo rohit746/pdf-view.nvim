@@ -14,6 +14,10 @@ local M = {}
 M.SPREAD_GAP = 8
 
 local CACHE_LIMIT = 16
+-- bytes of rendered pages kept per viewer, but always the latest few: pages kept as bare pixels (`terminal.raw()`) are
+-- some 17 MB each in a large window
+local CACHE_BYTES = 192 * 1024 * 1024
+local CACHE_MIN = 4
 -- image ids per viewer: the terminal keeps this many of the latest pages, so turning back to one sends nothing
 local IMAGE_IDS = 4
 
@@ -77,6 +81,10 @@ local NO_HIGHLIGHT = "PdfViewNone"
 ---@field synced? { id: integer, page: integer, rects: number[][] } where the latest forward search (SyncTeX) landed,
 --- highlighted until `<Esc>` or the file changes
 ---@field gen integer incremented by every render request
+---@field shown_gen? integer the `gen` of the request that is on screen
+---@field frames? integer images put on screen so far
+---@field slow? boolean the page asked for is taking a while, which the winbar says
+---@field slow_pending? boolean `slow` is about to be decided
 ---@field job? PdfView.Job in-flight mutool process
 ---@field ids integer[] Kitty image ids: a new page goes to one that is not on screen, so a page swap never shows a
 --- blank frame
@@ -89,6 +97,7 @@ local NO_HIGHLIGHT = "PdfViewNone"
 ---@field win? integer window the layout was computed for
 ---@field cache table<string, string> render cache: key -> PNG path
 ---@field cache_order string[]
+---@field cache_sizes table<string, integer> bytes of each file in `cache`
 ---@field info? { stamp: string, count: integer, pages: table<integer, PdfView.PageInfo> } page geometry read from the file as of `stamp`
 ---@field requested_key? string layout key of the latest render request
 ---@field requested_stamp? string file stamp of the latest render request
@@ -362,10 +371,17 @@ local function remember(s, key, path)
   end
   touch(s, key)
   s.cache[key] = path
-  while #s.cache_order > CACHE_LIMIT do
+  local stat = uv.fs_stat(path)
+  s.cache_sizes[key] = stat and stat.size or 0
+  local bytes = 0
+  for _, size in pairs(s.cache_sizes) do
+    bytes = bytes + size
+  end
+  while #s.cache_order > CACHE_LIMIT or (bytes > CACHE_BYTES and #s.cache_order > CACHE_MIN) do
     local oldest = table.remove(s.cache_order, 1)
+    bytes = bytes - s.cache_sizes[oldest]
     os.remove(s.cache[oldest])
-    s.cache[oldest] = nil
+    s.cache[oldest], s.cache_sizes[oldest] = nil, nil
   end
 end
 
@@ -374,7 +390,7 @@ local function purge_cache(s)
   for _, path in pairs(s.cache) do
     os.remove(path)
   end
-  s.cache, s.cache_order = {}, {}
+  s.cache, s.cache_order, s.cache_sizes = {}, {}, {}
   s.info = nil
   s.images = {} -- sent again, in case the terminal dropped one
 end
@@ -488,6 +504,9 @@ local function update_winbar(s, win)
       needle = vim.fn.strcharpart(needle, 0, 23) .. "…"
     end
     found = ("/%s %s   "):format(needle, s.searching and "searching…" or search.progress(s.search))
+  end
+  if s.slow then
+    found = "rendering…   " .. found
   end
 
   local text = (" %s%%=%s%s / %s%s "):format(

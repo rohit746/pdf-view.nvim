@@ -196,4 +196,45 @@ function M.encode_file(path, dx, dy)
   return M.encode(data, dx, dy)
 end
 
+local SOURCE = debug.getinfo(1, "S").source:sub(2)
+local work ---@type uv.luv_work_ctx_t?
+local waiting = {} ---@type table<integer, fun(ok: boolean)>
+local next_job = 0
+
+--- `encode_file()` of the PNM at `path` into the file `out`, in a thread: a large window's page takes some 70 ms, in
+--- which Neovim would not answer keys. `cb` runs on the main loop, with whether it was written.
+---@param path string
+---@param out string
+---@param dx integer
+---@param dy integer
+---@param cb fun(ok: boolean)
+function M.encode_later(path, out, dx, dy, cb)
+  -- the function runs in another Lua state, which sees only its arguments: it loads this file there
+  work = work
+    or vim.uv.new_work(function(source, from, to, x, y, id)
+      local ok = pcall(function()
+        local data = assert(loadfile(source))().encode_file(from, x, y)
+        local file = assert(io.open(to, "wb"))
+        file:write(data)
+        file:close()
+      end)
+      return ok, id ---@diagnostic disable-line: redundant-return-value (luv's annotation is wrong)
+    end, function(ok, id)
+      M._done(ok, id)
+    end)
+  next_job = next_job + 1
+  waiting[next_job] = cb
+  work:queue(SOURCE, path, out, dx, dy, next_job)
+end
+
+---@param ok boolean
+---@param id integer
+function M._done(ok, id)
+  local cb = waiting[id]
+  waiting[id] = nil
+  vim.schedule(function()
+    cb(ok)
+  end)
+end
+
 return M

@@ -220,6 +220,32 @@ describe("mupdf", function()
     eq({ 300, 400 }, { png_size(out) })
   end)
 
+  it("writes bare pixels, the same as the PNG's, to a file named .rgb", function()
+    local clip = { scale_x = 1, scale_y = 1, x = 20, y = 380, width = 60, height = 40 }
+    local raw = dir .. "/pixels.rgb"
+    for _, out in ipairs({ dir .. "/pixels.png", raw }) do
+      eq(nil, (await(function(cb)
+        mupdf.render_clip(pdf, 1, clip, out, cb)
+      end)))
+    end
+    local file = assert(io.open(raw, "rb"))
+    local data = file:read("*a")
+    file:close()
+    eq(60 * 40 * 3, #data)
+    local script = vim.fs.joinpath(vim.uv.cwd(), "tests", "pixels.js")
+    local points = { 0, 0, 59, 0, 30, 20, 12, 30, 59, 39 }
+    local cmd = { "mutool", "run", script, dir .. "/pixels.png" }
+    for _, value in ipairs(points) do
+      cmd[#cmd + 1] = tostring(value)
+    end
+    local expected, got = vim.trim(vim.system(cmd, { text = true }):wait().stdout), {}
+    for index = 1, #points, 2 do
+      local at = (points[index + 1] * 60 + points[index]) * 3 + 1
+      got[#got + 1] = ("%d %d %d"):format(data:byte(at, at + 2))
+    end
+    eq(expected, table.concat(got, "\n"))
+  end)
+
   it("fills the box even when the aspect ratio differs", function()
     local out = dir .. "/stretched.png"
     await(function(cb)
