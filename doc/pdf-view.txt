@@ -120,12 +120,16 @@ The keys that move, zoom or step between matches accept a count.
   /                       search forward (prompts for text)
   ?                       search backward
   n N                     next / previous match ({count} matches)
-  <Esc>                   remove the search highlights
+  <Esc>                   remove the selection, or the search highlights
   g/                      list the matches of the search and go to one
   gO                      pick a bookmark and go to its page
   f                       pick a link on the page and follow it
-  y                       yank the page's text, linewise, into the register
-                          given (`"+y` for the clipboard)
+  F                       show letters on the links and follow the one typed
+  <LeftMouse>             click a link to follow it; drag to select text: see
+                          |pdf-view-select| (keymaps `mouse_press`,
+                          `mouse_drag`, `mouse_release`)
+  y                       yank the selection, or the page's text, linewise,
+                          into the register given (`"+y` for the clipboard)
   t                       show the page's text in a scratch split
   <C-o>                   back through the jump list ({count} jumps)
   <C-i> <Tab>             forward through the jump list
@@ -242,6 +246,16 @@ action, could start a program, so `f` shows it in full and asks before
 opening it. The `link_schemes` option lists the schemes that open without
 asking (`http`, `https` and `mailto` by default, matched ignoring case). A
 page without links says so.
+
+Clicking a link follows it, and `F` puts letters on the links on screen to
+follow the one typed (where pages are printed, as in iTerm2 or with sixel,
+it opens the list).
+
+                                                            *pdf-view-select*
+Drag over text with the left mouse button to select it, then `y` yanks it. The
+selection follows the lines of the text and stays on the page the drag started
+on. `<Esc>` or a click elsewhere takes it away. The mouse is known to the cell,
+so zoom in to pick out single letters.
 
                                                               *pdf-view-text*
 `y` yanks the text of the page on screen into the register given (`"+y` for
@@ -443,7 +457,11 @@ CONFIGURATION                                              *pdf-view-config*
       search_limit = 5000,     -- stop collecting matches after this many
       link_schemes = { "http", "https", "mailto" }, -- see |pdf-view-links|
       text_scale = 1,          -- e-book text size, relative to the terminal's
-      highlight = { match = "#ffe14d", current = "#ff8c1a" },
+      highlight = {            -- multiplied onto the page
+        match = "#ffe14d",
+        current = "#ff8c1a",
+        selection = "#a6c8ff",
+      },
       recolor = "off",         -- "off" | "invert" | "colorscheme"
       continuous = false,      -- scroll on into the next page, see
                                -- |pdf-view-continuous|
@@ -486,6 +504,10 @@ CONFIGURATION                                              *pdf-view-config*
         search_list = { "g/" },
         outline = { "gO" },
         follow_link = { "f" },
+        link_hints = { "F" },
+        mouse_press = { "<LeftMouse>" },
+        mouse_drag = { "<LeftDrag>" },
+        mouse_release = { "<LeftRelease>" },
         yank_text = { "y" },
         show_text = { "t" },
         jump_back = { "<C-o>" },

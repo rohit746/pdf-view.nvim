@@ -221,7 +221,8 @@ local function note_slow(s)
   end, M.slow_after)
 end
 
---- The highlights drawn onto page `page` of `s`: its search matches, and where a forward search landed.
+--- The highlights drawn onto page `page` of `s`: its search matches, where a forward search landed, and the text
+--- selected with the mouse.
 ---@param s PdfView.Session
 ---@param page integer
 ---@return string? highlights as `worker.js` takes them, nil for none
@@ -241,6 +242,16 @@ local function page_highlights(s, page)
     end
     highlights = table.concat(parts, ";")
     highlights_key = ("%s:sync%d:%s"):format(highlights_key, synced.id, colors.current)
+  end
+  local selection = s.selection
+  if selection and selection.page == page then
+    local color = config.options.highlight.selection:sub(2)
+    local parts = { highlights }
+    for _, rect in ipairs(selection.rects) do
+      parts[#parts + 1] = ("%.2f,%.2f,%.2f,%.2f,%s"):format(rect[1], rect[2], rect[3], rect[4], color)
+    end
+    highlights = #parts > 0 and table.concat(parts, ";") or nil
+    highlights_key = ("%s:sel%d:%s"):format(highlights_key, selection.id, color)
   end
   return highlights, highlights_key
 end

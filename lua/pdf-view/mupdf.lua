@@ -667,7 +667,34 @@ function M.text(path, page, cb)
   end)
 end
 
+---@class PdfView.Selection
+---@field text string
+---@field rects number[][] one `{ x0, y0, x1, y1 }` per piece of a line, in points from the page's top-left corner
+
+--- The text of a page from the point (`x0`, `y0`) to (`x1`, `y1`), in points from its top-left corner, in either order.
+---@param path string
+---@param page integer 1-based; clamped to the document
+---@param x0 number
+---@param y0 number
+---@param x1 number
+---@param y1 number
+---@param cb fun(err?: string, selection?: PdfView.Selection)
+---@return PdfView.Job
+function M.select(path, page, x0, y0, x1, y1, cb)
+  return ask(path, { "select", page, x0, y0, x1, y1 }, function(err, result)
+    if err then
+      return cb(err)
+    end
+    local ok, selection = pcall(vim.json.decode, result or "")
+    if not ok or type(selection) ~= "table" then
+      return cb("could not read the selected text")
+    end
+    cb(nil, selection)
+  end)
+end
+
 ---@class PdfView.Link
+---@field rect number[] `{ x0, y0, x1, y1 }`: where it is on its page, in points from the page's top-left corner
 ---@field text string the text under the link, "" for an image
 ---@field page? integer 1-based page of the document it leads to
 ---@field x? number where on that page it leads, as a fraction of the page's width from its left edge, when it says

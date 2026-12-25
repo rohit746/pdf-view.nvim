@@ -2611,6 +2611,170 @@ describe("viewer links", function()
     return offered
   end
 
+  --- Run `body` with the mouse over the point (`x`, `y`) of page `page` as it is shown.
+  local function mouse_at(s, page, x, y, body)
+    local cells = require("pdf-view.session").cells_of(s, page, { x, y, x + 1, y + 1 })
+    truthy(cells, "the point is on screen")
+    local win = vim.fn.bufwinid(s.buf)
+    with_stub(vim.fn, "getmousepos", function()
+      return { winid = win, winrow = cells.row + 2, wincol = cells.col + 1 } -- the winbar is the first row
+    end, body)
+  end
+
+  local function mouse(s, page, x, y, key)
+    mouse_at(s, page, x, y, function()
+      press(vim.keycode(key))
+    end)
+  end
+
+  it("follows a link that is clicked, and does nothing for a click beside it", function()
+    reset()
+    local s = open(linked("links-click"))
+    mouse(s, 1, 400, 400, "<LeftMouse><LeftRelease>")
+    vim.wait(100)
+    eq(1, s.page)
+    mouse(s, 1, 120, 480, "<LeftMouse><LeftRelease>")
+    on_page(s, 3)
+    press(vim.keycode("<C-o>"))
+    on_page(s, 1)
+
+    -- zoomed in and turned, where the link lies elsewhere
+    press("4+")
+    settle(s)
+    press(">")
+    settle(s)
+    s.cx, s.cy = 1 - 480 / 792, 120 / 612
+    pdf_view.reload()
+    settle(s)
+    mouse(s, 1, 792 - 480, 120, "<LeftMouse><LeftRelease>")
+    on_page(s, 3)
+  end)
+
+  it("selects text by dragging over it, which y yanks and <Esc> takes away", function()
+    reset()
+    local s = open(linked("select"))
+    local function selected(count)
+      wait_for(function()
+        return s.select_job == nil and s.job == nil and (s.selection and #s.selection.rects or 0) == count
+      end, count .. " pieces selected")
+    end
+    mouse(s, 1, 40, 180, "<LeftMouse>")
+    mouse(s, 1, 300, 180, "<LeftDrag>")
+    selected(1)
+    eq("Website", vim.trim(s.selection.text))
+    local path = transmitted()[#transmitted()]
+    local width, height = fixture.png_size(path)
+    local rect = s.selection.rects[1]
+    local pixel = fixture.pixels(path, {
+      { math.floor((rect[1] + 1) * width / 612), math.floor((rect[2] + 2) * height / 792) },
+    })[1]
+    truthy(pixel[3] > pixel[1], "a blue tint: " .. vim.inspect(pixel))
+    mouse(s, 1, 590, 780, "<LeftDrag>") -- on to the end of the page
+    selected(2)
+    mouse(s, 1, 590, 780, "<LeftRelease>")
+    eq(1, s.page, "not a click, though it ended somewhere")
+    with_stub(vim, "notify", function() end, function()
+      press('"ay')
+    end)
+    eq("v", vim.fn.getregtype("a"))
+    eq(
+      { "Website", "Results" },
+      vim.tbl_filter(function(line)
+        return line ~= ""
+      end, vim.fn.getreg("a", 1, true))
+    )
+    selected(0)
+
+    mouse(s, 1, 40, 180, "<LeftMouse>")
+    mouse(s, 1, 300, 180, "<LeftDrag>")
+    mouse(s, 1, 300, 180, "<LeftRelease>")
+    selected(1)
+    press(vim.keycode("<Esc>"))
+    selected(0)
+    settle(s)
+    eq("n", vim.fn.mode())
+  end)
+
+  it("selects from the click that came into the window, and drags a status line as before", function()
+    reset()
+    local s = open(linked("select-enter"))
+    local win = vim.api.nvim_get_current_win()
+    vim.cmd("new")
+    local other = vim.api.nvim_get_current_win()
+    settle(s)
+    mouse_at(s, 1, 40, 180, function()
+      vim.api.nvim_set_current_win(win) -- what the click does, where the button is not mapped
+    end)
+    mouse(s, 1, 300, 180, "<LeftDrag>")
+    wait_for(function()
+      return s.selection ~= nil
+    end, "the selection")
+    mouse(s, 1, 300, 180, "<LeftRelease>")
+    eq(nil, s.press)
+
+    local function key(lhs)
+      vim.fn.maparg(lhs, "n", false, true).callback()
+    end
+    local passed = {}
+    with_stub(vim.api, "nvim_feedkeys", function(keys)
+      passed[#passed + 1] = vim.fn.keytrans(keys)
+    end, function()
+      local info = vim.fn.getwininfo(win)[1]
+      with_stub(vim.fn, "getmousepos", function()
+        return { winid = win, winrow = info.height + info.winbar + 1, wincol = 3 }
+      end, function()
+        pdf_view.action("mouse_press")
+        eq(true, s.press.native)
+        key("<LeftMouse>")
+        key("<LeftDrag>")
+      end)
+      with_stub(vim.fn, "getmousepos", function()
+        return { winid = other, winrow = 1, wincol = 1 }
+      end, function()
+        key("<LeftRelease>")
+      end)
+    end)
+    eq({ "<LeftMouse>", "<LeftDrag>", "<LeftRelease>" }, passed)
+  end)
+
+  it("follows the link whose letter is typed after F, and closes the letters", function()
+    reset()
+    local s = open(linked("links-hints"))
+    local shown
+    with_stub(vim.fn, "getcharstr", function()
+      shown = {}
+      for _, win in ipairs(vim.api.nvim_list_wins()) do
+        if vim.api.nvim_win_get_config(win).relative ~= "" then
+          shown[#shown + 1] = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, 1, false)[1]
+        end
+      end
+      return "s"
+    end, function()
+      press("F")
+      on_page(s, 3)
+    end)
+    table.sort(shown)
+    eq({ "a", "s" }, shown)
+    eq(1, #vim.api.nvim_list_wins())
+    press(vim.keycode("<C-o>"))
+    on_page(s, 1)
+    local asked = false
+    with_stub(vim.fn, "getcharstr", function()
+      asked = true
+      return "\27"
+    end, function()
+      press("F")
+      wait_for(function()
+        return asked
+      end, "the letters")
+    end)
+    eq(1, #vim.api.nvim_list_wins())
+    eq(1, s.page)
+    eq({ "a", "s", "d" }, require("pdf-view.overlay").names(3))
+    local many = require("pdf-view.overlay").names(30)
+    eq({ 30, "aa", "sd" }, { #many, many[1], many[29] })
+  end)
+
   it("offers the links on the page and jumps to the page one leads to, as a jump", function()
     reset()
     local s = open(linked("links"))

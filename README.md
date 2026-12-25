@@ -163,11 +163,14 @@ take a count.
 | `/`                          | search forward: prompts for text, jumps to the first match                      |
 | `?`                          | search backward                                                                 |
 | `n` `N`                      | next / previous match (`n` repeats the direction of the search; takes a count)  |
-| `<Esc>`                      | remove the search highlights                                                    |
+| `<Esc>`                      | remove the selection, or the search highlights                                  |
 | `g/`                         | list the matches of the search with their page and line of text; go to one      |
 | `gO`                         | pick a bookmark from the document's outline and go to its page                  |
 | `f`                          | pick a link on the page: go to its page or another PDF, or open its address     |
-| `y`                          | yank the page's text, linewise (`"+y`: to the clipboard)                        |
+| `F`                          | show letters on the links, and follow the one you type                          |
+| click a link                 | follow it                                                                       |
+| drag over text               | select it; `y` yanks it, `<Esc>` or a click takes the selection away            |
+| `y`                          | yank the selection, or the page's text, linewise (`"+y`: to the clipboard)      |
 | `t`                          | show the page's text in a scratch split                                         |
 | `<C-o>` `<C-i>` `<Tab>`      | back / forward through the jump list (takes a count)                            |
 | `m{a-z}`                     | mark the page, with its fit, zoom, rotation and view                            |
@@ -291,6 +294,18 @@ the link, the picker shows it as `other.pdf, p. 3`, and `<C-o>` comes back. Any 
 address or a PDF's Launch action, could start a program, so `f` shows it in full and asks before opening it;
 `link_schemes` lists the schemes that open without asking. A page without links says so.
 
+Click a link to follow it, or press `F` to put a letter (two, when there are many) on every link on screen, and type the
+letters of the one you want; any other key takes them away. In terminals where pages are printed (iTerm2, VS Code,
+sixel) `F` opens the list, as `f` does.
+
+### Selecting text
+
+Drag over text to select it, then press `y` to yank it (`"+y` to the clipboard). The selection follows the lines of the
+text, not the rectangle of the mouse, and stays on the page the drag started on. `<Esc>` or a click elsewhere takes it
+away. The mouse is known to the cell, so zoom in to pick out single letters. `highlight.selection` is its colour. This
+needs `'mouse'` to include normal mode, as it does by default. Set `mouse_press`, `mouse_drag` and `mouse_release` to
+`{}` to leave the button to Neovim.
+
 ### Page text
 
 `y` yanks the text of the page on screen, a line per line of text and an empty line between blocks, into the register
@@ -403,7 +418,8 @@ require("pdf-view").setup({
   search_limit = 5000,     -- stop collecting matches after this many
   link_schemes = { "http", "https", "mailto" }, -- addresses `f` opens without asking; it asks before any other
   text_scale = 1,          -- text size of EPUB, FB2 and MOBI books, relative to the terminal's
-  highlight = { match = "#ffe14d", current = "#ff8c1a" }, -- multiplied onto search matches
+  -- multiplied onto search matches, and onto text selected with the mouse
+  highlight = { match = "#ffe14d", current = "#ff8c1a", selection = "#a6c8ff" },
   recolor = "off",         -- "invert": dark pages, hues kept; "colorscheme": in the Normal colours. `i` toggles it
   continuous = false,      -- scrolling goes on from the end of a page into the next one
   spread = "off",          -- "on": facing pages side by side, 1-2, 3-4; "cover": 1 alone, then 2-3. `d` toggles it
@@ -444,6 +460,10 @@ require("pdf-view").setup({
     search_list = { "g/" },
     outline = { "gO" },
     follow_link = { "f" },
+    link_hints = { "F" },
+    mouse_press = { "<LeftMouse>" },         -- drag to select text, click to follow a link
+    mouse_drag = { "<LeftDrag>" },
+    mouse_release = { "<LeftRelease>" },
     yank_text = { "y" },
     show_text = { "t" },
     jump_back = { "<C-o>" },
@@ -706,10 +726,11 @@ lua/pdf-view/
   session.lua     per-buffer state and the helpers that touch windows, the winbar and the render cache; the
                   User PdfViewPage autocommand
   render.lua      showing a page: mutool -> PNG -> terminal -> placeholder cells, latest request wins
-  actions.lua     what the keys do: page turns, scrolling (keys and the mouse wheel), zoom, fit modes, rotation, search
+  actions.lua     what the keys and the mouse do: page turns, scrolling (keys and the mouse wheel), zoom, fit modes, rotation, search
                   and its match picker, outline, links (to pages, other PDFs, addresses), page text, jumps and marks,
                   SyncTeX forward and inverse search, facing pages, recolouring; the buffer and wheel mappings
   cursor.lua      hiding the cursor while a viewer is focused
+  overlay.lua     the letters over links
   help.lua        the window that lists the keys
   sections.lua    which section of the outline is on screen, and which is next (pure)
   layout.lua      fitting a page into whole terminal cells; zoomed viewports (pure)
