@@ -230,7 +230,8 @@ end
 local function page_highlights(s, page)
   local highlights, highlights_key = nil, ""
   local colors = match_colors()
-  if s.search then
+  -- the matches found in another layout of a reflowable document are on other pages
+  if s.search and not (s.reflowable and s.search.layout ~= table.concat(s.reflow or {}, "x")) then
     highlights, highlights_key = search.highlights(s.search, page, colors)
   end
   local synced = s.synced
@@ -1008,8 +1009,12 @@ local function show(s, page, opts)
 
     local function shown(png)
       s.shown_gen = gen
+      local before = s.laid_out
       present(s, win, png, info, fit, rows)
       M.on_shown(s)
+      if before and s.laid_out and before.key ~= s.laid_out.key then
+        M.on_reflow(s)
+      end
       if s.page == info.page and not s.closed then
         prefetch(s, stamp, cols, rows, cell)
       end
@@ -1063,9 +1068,6 @@ local function show(s, page, opts)
   -- a reflowable document laid out again has other pages: stay at the same point of the text
   local laid_out = s.laid_out
   if s.reflowable and not page then
-    if laid_out and laid_out.key ~= reflow_key then
-      M.on_reflow(s)
-    end
     local from = s.target_layout or (laid_out and laid_out.size)
     if from and table.concat(from, "x") ~= reflow_key then
       s.job = mupdf.info(s.path, wanted, on_info, content, from, s.rotation)
@@ -1139,8 +1141,9 @@ terminal.on_reattach = function()
   end
 end
 
---- Called when a reflowable document is laid out again, which moves its text to other pages. `actions` searches
---- again here.
+--- Called when a reflowable document laid out again is on screen, its text moved to other pages. `actions` searches
+--- again here. Not any sooner: the search may finish before the new layout, and showing its matches would ask for
+--- the layout, and so for the search, over again.
 ---@type fun(s: PdfView.Session)
 M.on_reflow = function() end
 

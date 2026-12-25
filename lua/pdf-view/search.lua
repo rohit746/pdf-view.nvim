@@ -19,6 +19,7 @@ local M = {}
 ---@field truncated boolean the hit limit was reached, so there may be more matches
 ---@field dir 1|-1 the direction of the search, `n` repeats it and `N` reverses it
 ---@field current? integer index of the match on screen
+---@field layout? string the layout of a reflowable document whose pages the matches are on
 ---@field partial? boolean the search is still running: matches on pages it has not come to yet are missing
 
 local next_id = 0
