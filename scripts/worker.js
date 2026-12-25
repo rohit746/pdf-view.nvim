@@ -347,7 +347,7 @@ function save(pixmap, width, height, out) {
     pixmap.saveAsPNM(out);
     data = readFile(out);
   }
-  var length = data.getLength();
+  var length = data.length;
   data.slice(length - width * height * 3, length).save(out);
 }
 
