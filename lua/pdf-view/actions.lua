@@ -72,6 +72,7 @@ end
 local function start_search(s, needle, done, waited, opts)
   cancel_search(s)
   session.use_layout(s)
+  s.search_layout = table.concat(s.reflow or {}, "x")
   local job
   job = mupdf.search(s.path, needle, config.options.search_limit, function(...)
     if s.search_job ~= job then
@@ -124,7 +125,12 @@ local function rescan(s)
       return -- the next change of the file tries again
     end
     local fresh = search.new(old.needle, matches, truncated, old.dir)
-    fresh.current = search.start(fresh, s.page, old.dir)
+    fresh.layout = s.search_layout
+    if fresh.layout ~= old.layout and #matches == #old.matches then
+      fresh.current = old.current -- the same text on other pages
+    else
+      fresh.current = search.start(fresh, s.page, old.dir)
+    end
     s.search = fresh
     show(s)
   end)
@@ -564,7 +570,7 @@ local function run_search(s, needle, dir)
   --- Take in the matches found so far, `partial` while there are more to come.
   local function update(matches, truncated, partial)
     local found = search.new(needle, matches, truncated, dir)
-    found.partial = partial or nil
+    found.partial, found.layout = partial or nil, s.search_layout
     local old = shown
     if not old then
       local first, wrapped = search.start(found, page, dir, edge)

@@ -2211,6 +2211,39 @@ describe("viewer reflowable documents", function()
     eq({ tostring(cols), tostring(rows) }, { fit[1], fit[2] }, "the page covers the whole window")
   end)
 
+  it("comes to rest when the search is faster than the new layout, at a match near the page on screen", function()
+    reset()
+    local book = dir .. "/resize-race.fb2"
+    fixture.write_fb2(book, { "One", "Two", "Three" }, 30, true)
+    local s = open(book)
+    press("G")
+    settle(s)
+    answering("paragraph 1 ", function()
+      press("?")
+      searched(s)
+    end)
+    eq(3, #s.search.matches)
+    eq(3, s.search.current)
+    local before, info = s.laid_out.key, mupdf.info
+    local shows = s.gen
+    with_stub(mupdf, "info", function(path, page, cb, ...)
+      return info(path, page, function(...)
+        local answer = { ... }
+        vim.defer_fn(function()
+          cb(unpack(answer))
+        end, 300)
+      end, ...)
+    end, function()
+      vim.cmd("vnew | wincmd p")
+      wait_for(function()
+        return s.laid_out.key ~= before and s.job == nil and s.search_job == nil
+      end, "the new layout")
+    end)
+    truthy(s.gen - shows < 10, ("%d renders were asked for"):format(s.gen - shows))
+    eq(s.laid_out.key, s.search.layout)
+    eq(3, s.search.current)
+  end)
+
   it("lays the book out again when the window changes, at the same point of the text, and searches again", function()
     reset()
     local book = dir .. "/resize.fb2"

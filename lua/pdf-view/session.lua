@@ -67,6 +67,7 @@ local NO_HIGHLIGHT = "PdfViewNone"
 ---@field search_job? PdfView.Job in-flight search
 ---@field searching? string the needle of the in-flight search, for the winbar
 ---@field last_needle? string the text last searched for, which an empty `/` prompt searches for again
+---@field search_layout? string the layout the latest search was asked for with
 ---@field search_again? fun() starts the in-flight search over, for when the file changes under it
 ---@field search_stale? boolean the file changed while the viewer was in no window: search again when one shows it
 ---@field jumps PdfView.Position[] where jumps (`gg`, `G`, bookmarks, searches, marks) started, oldest first
