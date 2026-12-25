@@ -1433,11 +1433,11 @@ local function searched(s)
 end
 
 --- Run `body` while searches only finish when the test says so: `calls` lists them in order, each with the `needle`,
---- whether it was `killed`, and `finish(err, matches, truncated)` to deliver its result.
+--- whether it was `killed`, its `opts`, `found(matches)` to deliver what it found so far, and `finish(err, matches, truncated)` to deliver its result.
 local function holding_searches(body)
   local calls = {}
-  with_stub(mupdf, "search", function(_, needle, _, cb)
-    local call = { needle = needle, killed = false, finish = cb }
+  with_stub(mupdf, "search", function(_, needle, _, cb, opts)
+    local call = { needle = needle, killed = false, finish = cb, opts = opts, found = opts and opts.on_matches }
     calls[#calls + 1] = call
     return {
       kill = function()
@@ -1861,6 +1861,105 @@ describe("viewer search", function()
     searched(s)
     eq(3, s.search.current)
     truthy(s.cx > 0.55, "the third match is far right, so the view moved there, cx = " .. s.cx)
+  end)
+
+  it("goes to the first match as soon as it is found, and keeps to it while more come in", function()
+    reset()
+    local s = open(make("streamed", pages(6)))
+    press("3G")
+    on_page(s, 3)
+    holding_searches(function(calls)
+      answering("alpha", function()
+        press("/")
+      end)
+      local call = calls[1]
+      eq({ 3, 1 }, { call.opts.from, call.opts.dir }, "searched from the page on screen on")
+      call.found(matches_on(4))
+      on_page(s, 4)
+      truthy(vim.wo.winbar:find("/alpha 1/1…", 1, true), vim.wo.winbar)
+      local notes = {}
+      with_stub(vim, "notify", function(message)
+        notes[#notes + 1] = message
+      end, function()
+        press("n")
+      end)
+      eq("pdf-view: still searching for `alpha`", notes[1])
+      eq(4, s.page, "not around the document while there may be more")
+      call.found(matches_on(4, 5))
+      press("n")
+      on_page(s, 5)
+      -- pages before the one it started at come last
+      local all = matches_on(1, 2, 4, 5)
+      all[3], all[4] = s.search.matches[1], s.search.matches[2]
+      call.found(all)
+      eq(4, s.search.current, "the same match, further down the list")
+      eq(5, s.page)
+      call.finish(nil, all, false)
+      truthy(vim.wo.winbar:find("/alpha 4/4 ", 1, true), vim.wo.winbar)
+      eq(5, s.page)
+    end)
+    eq(1, #vim.tbl_filter(function(jump)
+      return jump.page == 3
+    end, s.jumps), "one jump")
+  end)
+
+  it("waits for the end of the search before it wraps around the document", function()
+    reset()
+    local s = open(make("streamed-wrap", pages(4)))
+    press("3G")
+    on_page(s, 3)
+    holding_searches(function(calls)
+      answering("alpha", function()
+        press("/")
+      end)
+      calls[1].found(matches_on(1))
+      eq({ 3, nil }, { s.page, s.search }, "there may be one on page 4")
+      calls[1].finish(nil, matches_on(1), false)
+    end)
+    on_page(s, 1)
+  end)
+
+  it("keeps what a search stopped by <Esc> no longer looks for off the page", function()
+    reset()
+    local s = open(make("streamed-stop", pages(4)))
+    holding_searches(function(calls)
+      answering("alpha", function()
+        press("/")
+      end)
+      calls[1].found(matches_on(1))
+      idle(s)
+      press(vim.keycode("<Esc>"))
+      calls[1].found(matches_on(1, 2))
+      eq(nil, s.search)
+    end)
+  end)
+
+  it("starts from what is on screen of the page, not from its top", function()
+    reset()
+    local s = open(make("from-view", {
+      {
+        w = 612,
+        h = 792,
+        label = "",
+        texts = { { x = 72, y = 700, text = "alpha" }, { x = 72, y = 60, text = "alpha" } },
+      },
+      { w = 612, h = 792, label = "alpha" },
+    }))
+    press("w")
+    idle(s)
+    while s.cy < 0.7 do
+      press("j")
+      idle(s)
+      eq(1, s.page)
+    end
+    answering("alpha", function()
+      press("/")
+      searched(s)
+      eq({ 1, 2 }, { s.page, s.search.current }, "the one in the window, not the one above it")
+      press("N")
+      searched(s)
+      eq(1, s.search.current)
+    end)
   end)
 
   it("says searching in the winbar until the search finishes", function()
@@ -6147,6 +6246,37 @@ describe("viewer continuous scrolling", function()
     settle(s)
     eq(1, s.page)
     eq({ RGB[1], RGB[1] }, ends(s))
+    setup()
+  end)
+
+  it("steps to matches on the page below without going back to the one at the top", function()
+    setup({ continuous = true })
+    reset()
+    local list = {}
+    for index = 1, 3 do
+      list[index] = vim.tbl_extend("force", LETTER, {
+        label = "",
+        texts = { { x = 72, y = 740, text = "alpha" }, { x = 72, y = 680, text = "alpha" } },
+      })
+    end
+    local s = open(make("continuous-search", list))
+    press("w")
+    settle(s)
+    press("2G")
+    on_page(s, 2)
+    answering("alpha", function()
+      press("/")
+      searched(s)
+    end)
+    eq({ 2, 3 }, { s.page, s.search.current })
+    press("k") -- the end of page 1 above it
+    settle(s)
+    eq(1, s.page)
+    local cy = s.cy
+    press("n")
+    settle(s)
+    eq(4, s.search.current, "the next match on page 2, not the first on page 1")
+    eq({ 1, cy }, { s.page, s.cy }, "which is on screen, so nothing scrolls")
     setup()
   end)
 

@@ -1,4 +1,4 @@
---- Search results: parsing `scripts/search.js` output, stepping between matches, and describing the matches on
+--- Search results: parsing what `scripts/worker.js` finds, stepping between matches, and describing the matches on
 --- one page as highlight rectangles. Pure data handling, no editor state.
 local M = {}
 
@@ -19,10 +19,11 @@ local M = {}
 ---@field truncated boolean the hit limit was reached, so there may be more matches
 ---@field dir 1|-1 the direction of the search, `n` repeats it and `N` reverses it
 ---@field current? integer index of the match on screen
+---@field partial? boolean the search is still running: matches on pages it has not come to yet are missing
 
 local next_id = 0
 
---- Parse the output of `scripts/search.js`.
+--- Parse the hits that the "search" command of `scripts/worker.js` finds, one per line.
 ---@param stdout string
 ---@return PdfView.Match[] matches, boolean truncated
 function M.parse(stdout)
@@ -84,27 +85,31 @@ function M.new(needle, matches, truncated, dir)
 end
 
 --- The match to start from when a search is issued on `page`: the first one on that page or after it (going
---- forward), or the last one on that page or before it (going backward), wrapping around the document.
+--- forward), or the last one on that page or before it (going backward), wrapping around the document. With `y`, a
+--- match on that page itself counts only from there on: at or below that fraction of the page's height going forward,
+--- at or above it going backward.
 ---@param search PdfView.Search
 ---@param page integer
 ---@param dir 1|-1
+---@param y? number
 ---@return integer? index nil when there are no matches
 ---@return boolean wrapped whether no match lay that way, so it wrapped around the document
-function M.start(search, page, dir)
+function M.start(search, page, dir, y)
   local matches = search.matches
   if #matches == 0 then
     return nil, false
   end
   if dir > 0 then
     for index, match in ipairs(matches) do
-      if match.page >= page then
+      if match.page > page or (match.page == page and (not y or match.cy >= y)) then
         return index, false
       end
     end
     return 1, true
   end
   for index = #matches, 1, -1 do
-    if matches[index].page <= page then
+    local match = matches[index]
+    if match.page < page or (match.page == page and (not y or match.cy <= y)) then
       return index, false
     end
   end
@@ -144,11 +149,11 @@ function M.highlights(search, page, colors)
   end
   local parts = {}
   local current_here = 0
-  for _, index in ipairs(indices) do
+  for position, index in ipairs(indices) do
     local color = colors.match
     if index == search.current then
       color = colors.current
-      current_here = index
+      current_here = position -- not the index, which grows while a search still finds matches on earlier pages
     end
     for _, rect in ipairs(search.matches[index].rects) do
       parts[#parts + 1] = ("%.2f,%.2f,%.2f,%.2f,%s"):format(rect[1], rect[2], rect[3], rect[4], color)
@@ -170,7 +175,8 @@ function M.describe(search, index)
   return match.text ~= "" and ("%s  %s"):format(page, match.text) or page
 end
 
---- "3/17" for the winbar: the position of the current match, with "+" when the hit limit cut the list short.
+--- "3/17" for the winbar: the position of the current match, with "+" when the hit limit cut the list short, and "…" while the
+--- search is still finding more.
 ---@param search PdfView.Search
 ---@return string
 function M.progress(search)
@@ -178,7 +184,7 @@ function M.progress(search)
   if total == 0 then
     return "no matches"
   end
-  return ("%d/%d%s"):format(search.current or 0, total, search.truncated and "+" or "")
+  return ("%d/%d%s"):format(search.current or 0, total, search.partial and "…" or search.truncated and "+" or "")
 end
 
 return M

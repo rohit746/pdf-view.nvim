@@ -300,6 +300,24 @@ local function on_screen(s, page)
   return page >= first and page <= last
 end
 
+--- The pages of `s` that can be seen: the page or the spread, and in a continuous view every page it reaches into.
+--- None while another page is on its way.
+---@param s PdfView.Session
+---@return table<integer, boolean>
+function M.pages_in_view(s)
+  local pages = {}
+  if s.target then
+    return pages
+  end
+  for _, part in ipairs(s.fit and s.fit.parts or {}) do
+    pages[part.page] = true
+  end
+  for page = s.page, s.last or s.page do
+    pages[page] = true
+  end
+  return pages
+end
+
 --- The point (`x`, `y`) of page `page`, as fractions of it, as fractions of the spread it is shown in: the same unless
 --- two pages are side by side. Measured with the pages on screen, which have the size of the other pages of almost
 --- every document.
@@ -503,7 +521,8 @@ local function update_winbar(s, win)
     if vim.fn.strchars(needle) > 24 then
       needle = vim.fn.strcharpart(needle, 0, 23) .. "…"
     end
-    found = ("/%s %s   "):format(needle, s.searching and "searching…" or search.progress(s.search))
+    local first = s.searching and not (s.search and s.search.partial) -- nothing found yet
+    found = ("/%s %s   "):format(needle, first and "searching…" or search.progress(s.search))
   end
   if s.slow then
     found = "rendering…   " .. found

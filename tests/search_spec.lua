@@ -127,6 +127,22 @@ describe("search.start", function()
     eq({ 4, true }, { search.start(s, 0, -1) })
   end)
 
+  it("starts from a point of the page, when given one", function()
+    local matches = search.parse(table.concat({
+      "1 0 100 100 0.00,10.00,9.00,20.00",
+      "2 0 100 100 0.00,10.00,9.00,20.00",
+      "2 1 100 100 0.00,70.00,9.00,80.00",
+      "3 0 100 100 0.00,10.00,9.00,20.00",
+    }, "\n"))
+    local s = search.new("x", matches, false)
+    eq({ 2, false }, { search.start(s, 2, 1, 0) })
+    eq({ 3, false }, { search.start(s, 2, 1, 0.5) })
+    eq({ 4, false }, { search.start(s, 2, 1, 0.9) })
+    eq({ 2, false }, { search.start(s, 2, -1, 0.5) })
+    eq({ 1, false }, { search.start(s, 2, -1, 0.05) })
+    eq({ 1, true }, { search.start(s, 3, 1, 0.5) })
+  end)
+
   it("returns nil without matches", function()
     eq(nil, (search.start(search.new("x", {}, false), 1, 1)))
   end)
