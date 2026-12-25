@@ -90,6 +90,7 @@ The keys that move, zoom or step between matches accept a count.
   <C-d> <C-u>             scroll down / up half a window; at the edge, or
                           when not zoomed, next / previous page ({count}
                           half windows)
+  <C-e> <C-y>             scroll down / up a little (a quarter of a `j`)
   l <Right>               scroll right; at the right edge, or when not
                           zoomed, next page
   h <Left>                scroll left; at the left edge, or when not zoomed,
@@ -101,6 +102,10 @@ The keys that move, zoom or step between matches accept a count.
   <PageUp> <BS> <C-b>     previous page, always
   gg <Home>               first page, or page {count}
   G <End>                 last page, or page {count}
+  gp                      go to a page by its number, or by what the document
+                          calls it: see |pdf-view-labels|
+  ]] [[                   next section of the outline / start of this one, or
+                          the previous one ({count} sections)
   + =                     zoom in ({count} steps)
   -                       zoom out; from a width/height/content fit, to the
                           whole page
@@ -138,7 +143,7 @@ The keys that move, zoom or step between matches accept a count.
                           |pdf-view-recolor|
   r                       re-render the current page
   q                       close the viewer
-  g?                      show the keys
+  g?                      show the keys in a window, until `q`
 
 While a viewer is open, the wheel keys are also mapped globally in normal and
 insert mode, so the wheel moves the PDF next to the source without leaving it.
@@ -188,7 +193,7 @@ bookmarks and the `c` fit follow the turned page. The file is never changed.
 `/` and `?` prompt (via |vim.ui.input()|) for text and search the whole
 document, ignoring case. Every match on the page is highlighted, the current
 one in another colour (see `highlight`), and the winbar shows "/text 3/17"
-("/text searching…" until the first match, "/text 3/17…" while more come in).
+("/text searching…" until the first match, "/text 3/17…" while more come).
 The search starts from what is on screen, and jumps as soon as it finds the
 first match. `n` and `N` step between matches
 across pages, wrapping around; a zoomed or fitted view scrolls only when the
@@ -209,7 +214,14 @@ the prompt searches again for the last text searched in that viewer, like
                                                             *pdf-view-outline*
 `gO` lists the document's bookmarks through |vim.ui.select()|, indented by
 depth, and goes to the chosen page. A zoomed or width-fitted page starts
-with the point the bookmark leads to at the top of the window.
+with the point the bookmark leads to at the top of the window. The section on
+screen is marked, and named in the winbar; `]]` and `[[` step from one to the
+next, as jumps. The outline of an e-book is only read when asked for.
+
+                                                             *pdf-view-labels*
+When a PDF numbers its pages itself (i, ii, ... 1, 2, ...), the winbar shows
+what it calls the page first, "xii (14 / 300)", and `gp` prompts for a page
+and goes to it by that; else by its place in the file, as {count}G does.
 
                                                              *pdf-view-links*
 `f` lists the links on the page on screen, top to bottom, with the text
@@ -363,6 +375,10 @@ require("pdf-view").goto_page({page}, {opts})           *pdf-view.goto_page()*
     Go to {page}, clamped to the document, at its top. A jump, as
     `{count}G`: `<C-o>` comes back. {opts}.buf as for |pdf-view.action()|.
 
+require("pdf-view").goto_label({label}, {opts})         *pdf-view.goto_label()*
+    Go to the page the document calls {label}, as `gp` does, or else to
+    that page number. See |pdf-view-labels|.
+
 require("pdf-view").set_zoom({zoom}, {opts})             *pdf-view.set_zoom()*
     Zoom to {zoom} times the fitted size, between 1 and `max_zoom`,
     keeping the fit.
@@ -378,7 +394,9 @@ require("pdf-view").search({text}, {opts})                 *pdf-view.search()*
 
 require("pdf-view").get({buf})                                *pdf-view.get()*
     Where the viewer in {buf} (default: current buffer) is, nil for any
-    other buffer: `{ buf, path, page, last, count, fit, zoom }`. `page` is
+    other buffer: `{ buf, path, page, last, count, fit, zoom, rotation,
+    label, section }`. `label` is what the document calls the page, when it
+    numbers them, and `section` the title of the section on screen. `page` is
     the page on screen, or the one it is going to; `last` the right page
     of facing pages, else `page`; `count` is nil until the document was
     read. `fit` and `zoom` are as |pdf-view.set_fit()| and
@@ -413,7 +431,7 @@ CONFIGURATION                                              *pdf-view-config*
       mutool = "mutool",
       synctex = "synctex",     -- for |pdf-view-synctex|
       transmission = "auto",   -- "auto" | "file" | "direct"
-      raw_pixels = true,       -- uncompressed pages for a local kitty, Ghostty
+      raw_pixels = true,       -- uncompressed for a local kitty, Ghostty
       tmux_passthrough = true, -- tmux set -p allow-passthrough on
       placement = "auto",      -- "auto" | "placeholders" | "positioned"
       protocol = "auto",       -- "auto" | "kitty" | "iterm2" | "sixel"
@@ -437,6 +455,8 @@ CONFIGURATION                                              *pdf-view-config*
         up = { "k", "<Up>" },
         half_down = { "<C-d>" },
         half_up = { "<C-u>" },
+        line_down = { "<C-e>" },
+        line_up = { "<C-y>" },
         right = { "l", "<Right>" },
         left = { "h", "<Left>" },
         scroll_down = { "<ScrollWheelDown>" }, -- `{}` leaves it to Neovim
@@ -447,6 +467,9 @@ CONFIGURATION                                              *pdf-view-config*
         prev = { "<PageUp>", "<BS>", "<C-b>" },
         first = { "gg", "<Home>" },
         last = { "G", "<End>" },
+        goto_page = { "gp" },
+        section_next = { "]]" },
+        section_prev = { "[[" },
         zoom_in = { "+", "=" },
         zoom_out = { "-" },
         zoom_reset = { "0" },

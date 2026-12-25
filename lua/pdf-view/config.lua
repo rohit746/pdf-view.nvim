@@ -7,6 +7,8 @@ local M = {}
 ---@field up string[] scroll up when zoomed in, else (or at the top edge) previous page
 ---@field half_down string[] scroll down half a window when zoomed in, else (or at the bottom edge) next page
 ---@field half_up string[] scroll up half a window when zoomed in, else (or at the top edge) previous page
+---@field line_down string[] scroll down a little (a quarter of `pan_step`) when zoomed in, else next page
+---@field line_up string[] scroll up a little when zoomed in, else previous page
 ---@field right string[] scroll right when zoomed in, else (or at the right edge) next page
 ---@field left string[] scroll left when zoomed in, else (or at the left edge) previous page
 ---@field scroll_down string[] mouse wheel: `down` for the viewer under the mouse
@@ -15,6 +17,9 @@ local M = {}
 ---@field scroll_left string[] mouse wheel: `left` for the viewer under the mouse
 ---@field first string[] first page, or page {count}
 ---@field last string[] last page, or page {count}
+---@field goto_page string[] prompt for a page and go to it: its number, or what the document calls it ("xii")
+---@field section_next string[] go to the next bookmark of the outline (accepts a count)
+---@field section_prev string[] go to the start of the section on screen, or to the previous one
 ---@field zoom_in string[] zoom in (accepts a count: `3+` zooms in three steps)
 ---@field zoom_out string[] zoom out, down to the fitted size
 ---@field zoom_reset string[] fit the whole page to the window
@@ -128,6 +133,8 @@ local defaults = {
     up = { "k", "<Up>" },
     half_down = { "<C-d>" },
     half_up = { "<C-u>" },
+    line_down = { "<C-e>" },
+    line_up = { "<C-y>" },
     right = { "l", "<Right>" },
     left = { "h", "<Left>" },
     scroll_down = { "<ScrollWheelDown>" },
@@ -136,6 +143,9 @@ local defaults = {
     scroll_left = { "<ScrollWheelLeft>" },
     first = { "gg", "<Home>" },
     last = { "G", "<End>" },
+    goto_page = { "gp" },
+    section_next = { "]]" },
+    section_prev = { "[[" },
     zoom_in = { "+", "=" },
     zoom_out = { "-" },
     zoom_reset = { "0" },

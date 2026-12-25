@@ -6,6 +6,7 @@ local kitty = require("pdf-view.kitty")
 local mupdf = require("pdf-view.mupdf")
 local positioned = require("pdf-view.positioned")
 local search = require("pdf-view.search")
+local sections = require("pdf-view.sections")
 local terminal = require("pdf-view.terminal")
 
 local M = {}
@@ -73,7 +74,12 @@ local NO_HIGHLIGHT = "PdfViewNone"
 ---@field jumps PdfView.Position[] where jumps (`gg`, `G`, bookmarks, searches, marks) started, oldest first
 ---@field jump_index integer the entry of `jumps` that `<C-o>` and `<C-i>` are at: `#jumps + 1` after a new jump
 ---@field marks table<string, PdfView.Position> `m{a-z}` marks, and `'` for where the latest jump started
----@field outline? { stamp: string, entries: PdfView.OutlineEntry[] } bookmarks of the file as of `stamp`
+---@field label? string what the document itself calls the page on screen ("xii"), when it numbers its pages
+---@field outline? { stamp: string, entries: PdfView.OutlineEntry[], order: PdfView.OutlineEntry[] } bookmarks of the
+--- file as of `stamp`, as listed and in the order of the pages
+---@field outline_asked? string the stamp the outline was last read ahead of time for
+---@field section_jump? { entry: PdfView.OutlineEntry, gen: integer } the section gone to last, and `gen` since
+---@field save_pending? boolean the position is about to be saved
 ---@field cx number centre of the viewport as a fraction of the page width (only matters while zoomed)
 ---@field cy number centre of the viewport as a fraction of the page height
 ---@field geom? { w: number, h: number, box?: number[] } size in points of the page on screen, and the part of it with
@@ -529,11 +535,20 @@ local function update_winbar(s, win)
     found = "rendering…   " .. found
   end
 
-  local text = (" %s%%=%s%s / %s%s "):format(
+  local section = sections.at(s)
+  local title = section and section.title or ""
+  if vim.fn.strchars(title) > 40 then
+    title = vim.fn.strcharpart(title, 0, 39) .. "…"
+  end
+  local pages = ("%s / %s"):format(M.pages_label(s), s.count or "?")
+  if s.label and s.label ~= tostring(s.page) then
+    pages = ("%s (%s)"):format(s.label, pages) -- what the document calls the page, then which one it is
+  end
+  local text = (" %s%s%%=%s%s%s "):format(
     escape(vim.fn.fnamemodify(s.path, ":t")),
+    title ~= "" and "  › " .. escape(title) or "",
     escape(found),
-    M.pages_label(s),
-    s.count or "?",
+    escape(pages),
     escape(M.view_label(s))
   )
   set_window_option(win, "winbar", text)

@@ -1,6 +1,6 @@
---- Thin async wrapper around the `mutool` command line. Page geometry, rendering, page text and links go to a worker
---- per document (`scripts/worker.js`), which keeps the document open between requests; search and the outline go to a
---- second one, the finder, so that they do not hold up the pages.
+--- Thin async wrapper around the `mutool` command line. Page geometry, rendering, page text, links and the
+--- outline go to a worker per document (`scripts/worker.js`), which keeps the document open between requests; searches
+--- go to a second one, the finder, so that they do not hold up the pages.
 local config = require("pdf-view.config")
 
 local M = {}
@@ -24,6 +24,7 @@ local CONTENT_MARGIN = 8
 ---@field page integer the requested page, clamped to the document
 ---@field width number page width in points, turned by the rotation it was asked with
 ---@field height number page height in points
+---@field label? string what the document itself calls the page ("xii"), when it numbers its pages
 ---@field reflowable boolean the document is laid out to a page size (EPUB, FB2, MOBI), so its pages follow the layout
 ---@field content? number[] `{ x0, y0, x1, y1 }`: the part of the page with something drawn on it, in points from the
 --- page's top-left corner, with a margin of `CONTENT_MARGIN` (the whole page when it is blank). Only read when asked for
@@ -79,7 +80,7 @@ end
 --- One worker per document: a `mutool run worker.js` that keeps the document open between requests.
 ---@type table<string, PdfView.Worker>
 local workers = {}
---- The workers that search documents and read their outlines, started when they are first asked.
+--- The workers that search documents, started when they are first asked.
 ---@type table<string, PdfView.Worker>
 local finders = {}
 
@@ -502,13 +503,15 @@ function M.info(path, page, cb, content, of, rotation)
     if err then
       return cb(err)
     end
-    local fields = vim.split(vim.trim(result or ""), "%s+")
+    local numbers, label = (result or ""):match("^([^\t]*)\t?(.*)$")
+    local fields = vim.split(vim.trim(numbers or ""), "%s+")
     local count, resolved, width, height =
       tonumber(fields[1]), tonumber(fields[2]), tonumber(fields[3]), tonumber(fields[4])
     if not count or count < 1 or not resolved or not width or not height or width <= 0 or height <= 0 then
       return cb("could not read the page geometry (is mutool built with JavaScript support?)")
     end
     local info = { count = count, page = resolved, width = width, height = height, reflowable = fields[5] == "1" }
+    info.label = label ~= "" and label or nil
     if content then
       local x0, y0, x1, y1 = tonumber(fields[6]), tonumber(fields[7]), tonumber(fields[8]), tonumber(fields[9])
       if not (x0 and y0 and x1 and y1 and x1 > x0 and y1 > y0) then
@@ -783,7 +786,20 @@ function M.outline(path, cb)
       return cb("could not read the outline")
     end
     cb(nil, entries)
-  end, { finder = true })
+  end)
+end
+
+--- The page that the document itself calls `label` ("xii"), ignoring case when none is called exactly that. Nil,
+--- without an error, when there is none.
+---@param path string
+---@param label string
+---@param cb fun(err?: string, page?: integer)
+---@return PdfView.Job
+function M.labelled(path, label, cb)
+  return ask(path, { "label", label }, function(err, result)
+    local page = tonumber(result)
+    cb(err, page and page > 0 and page or nil)
+  end)
 end
 
 return M

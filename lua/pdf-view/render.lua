@@ -162,7 +162,7 @@ local function present(s, win, png, info, fit, rows)
   s.slow = nil
   s.slot, s.page, s.count, s.target = slot, info.page, info.count, nil
   s.target_layout = nil
-  s.last, s.parts = info.last or info.page, info.parts
+  s.last, s.parts, s.label = info.last or info.page, info.parts, info.label
   s.laid_out = info.layout and { key = table.concat(info.layout, "x"), size = info.layout } or nil
   s.geom = { w = info.width, h = info.height, box = info.content }
   s.fit = fit
@@ -175,7 +175,7 @@ local function present(s, win, png, info, fit, rows)
 end
 
 -- where the viewer is, or is going: what `present` sets to the page it shows
-local PLACE = { "page", "count", "target", "target_layout", "last", "parts", "laid_out", "geom", "cx", "cy" }
+local PLACE = { "page", "label", "count", "target", "target_layout", "last", "parts", "laid_out", "geom", "cx", "cy" }
 
 --- `present()` for a render that a newer request has overtaken: the picture and the winbar show it, but the viewer
 --- stays where the newer request has moved it to.
@@ -663,6 +663,9 @@ local function prefetch(s, stamp, cols, rows, cell)
     if run.stopped or s.closed or not next_page then
       if s.prefetch == run then
         s.prefetch = nil
+        if not s.closed then
+          M.on_idle(s)
+        end
       end
       return
     end
@@ -997,6 +1000,7 @@ local function show(s, page, opts)
       s.shown_gen = gen
       local before = s.laid_out
       present(s, win, png, info, fit, rows)
+      M.on_shown(s)
       if before and s.laid_out and before.key ~= s.laid_out.key then
         M.on_reflow(s)
       end
@@ -1138,6 +1142,14 @@ M.on_reflow = function() end
 M.on_file_changed = function(s)
   show(s)
 end
+
+--- Called when the page on screen and the ones next to it are drawn. `actions` reads the outline here.
+---@type fun(s: PdfView.Session)
+M.on_idle = function() end
+
+--- Called when a page was put on screen, or another part of it. `viewer` saves the position here.
+---@type fun(s: PdfView.Session)
+M.on_shown = function() end
 
 M.show = show
 M.relayout = relayout

@@ -211,6 +211,35 @@ describe("mupdf", function()
     end)
   end)
 
+  it("reads what a document calls its pages, and finds a page by that", function()
+    local path = dir .. "/labels.pdf"
+    local sheets = {}
+    for index = 1, 5 do
+      sheets[index] = { w = 612, h = 792 }
+    end
+    fixture.write(path, sheets, { labels = "0 << /S /r >> 2 << /S /D >> 4 << /P (A-) /S /D >>" })
+    local labels = {}
+    for index = 1, 5 do
+      local err, info = await(function(cb)
+        mupdf.info(path, index, cb, index == 2)
+      end)
+      eq(nil, err)
+      labels[index] = info.label
+      eq({ 612, index == 2 }, { info.width, info.content ~= nil })
+    end
+    eq({ "i", "ii", "1", "2", "A-1" }, labels)
+    for label, page in pairs({ ii = 2, ["1"] = 3, ["a-1"] = 5, nope = 0 }) do
+      local err, found = await(function(cb)
+        mupdf.labelled(path, label, cb)
+      end)
+      eq({ nil, page }, { err, found or 0 }, label)
+    end
+    local _, info = await(function(cb)
+      mupdf.info(pdf, 1, cb)
+    end)
+    eq(nil, info.label, "a document without labels")
+  end)
+
   it("renders a PNG of exactly the requested size", function()
     local out = dir .. "/page.png"
     local err = await(function(cb)

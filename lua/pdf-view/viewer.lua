@@ -94,14 +94,39 @@ local function kept(s)
   return vim.tbl_extend("force", session.position(s), { jumps = s.jumps, jump_index = s.jump_index, marks = s.marks })
 end
 
---- Remember where the viewer `s` is for `:edit`, and in the state file for the next Neovim.
+--- Save where the viewer `s` is in the state file, for the next Neovim.
 ---@param s PdfView.Session
-local function leave(s)
-  resume[s.buf] = kept(s)
+local function save_position(s)
   -- of several windows on the file (`separate`), the reading position is the one of the window used last
   if config.options.remember_position and (last_entered[s.path] or 0) <= s.entered then
     pcall(positions.set, s.path, session.position(s))
   end
+end
+
+--- Remember where the viewer `s` is for `:edit`, and in the state file for the next Neovim.
+---@param s PdfView.Session
+local function leave(s)
+  resume[s.buf] = kept(s)
+  save_position(s)
+end
+
+--- Milliseconds after a page was shown in which its position is saved, together with those shown meanwhile: a Neovim
+--- that crashes or is killed has no chance to save it.
+M.save_after = 5000
+
+---@param s PdfView.Session
+---@diagnostic disable-next-line: duplicate-set-field (a hook the module leaves empty)
+render.on_shown = function(s)
+  if s.save_pending then
+    return
+  end
+  s.save_pending = true
+  vim.defer_fn(function()
+    s.save_pending = nil
+    if not s.closed then
+      save_position(s)
+    end
+  end, M.save_after)
 end
 
 M.sessions = sessions

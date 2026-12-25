@@ -9,6 +9,7 @@ local positions = require("pdf-view.positions")
 local render = require("pdf-view.render")
 local rotation = require("pdf-view.rotation")
 local search = require("pdf-view.search")
+local sections = require("pdf-view.sections")
 local session = require("pdf-view.session")
 local synctex = require("pdf-view.synctex")
 local terminal = require("pdf-view.terminal")
@@ -463,6 +464,16 @@ local function half(s, dy)
     return vim.cmd("normal! " .. count .. vim.keycode(dy > 0 and "<C-d>" or "<C-u>"))
   end
   move(s, 0, dy, 0.5)
+end
+
+--- A small step down or up, as `move` does. The text shown instead of a page scrolls by lines, as any text does.
+---@param s PdfView.Session
+---@param dy -1|1
+local function scroll_line(s, dy)
+  if s.page_text then
+    return vim.cmd("normal! " .. action_count1() .. vim.keycode(dy > 0 and "<C-e>" or "<C-y>"))
+  end
+  move(s, 0, dy, config.options.pan_step / 4)
 end
 
 ---@param message string
@@ -1043,30 +1054,22 @@ local function inverse_search(s, lhs)
   end)
 end
 
---- Pick one of the document's bookmarks and go to where it leads.
+--- What the outline of `s` is read from: the file, and the layout of a reflowable one, which its pages follow.
 ---@param s PdfView.Session
-local function pick_outline(s)
-  local function choose(entries)
-    if #entries == 0 then
-      return notify("this document has no outline")
-    end
-    vim.ui.select(entries, {
-      prompt = "Outline",
-      format_item = function(entry)
-        return ("%s%s  (p. %d)"):format(("  "):rep(entry.depth), entry.title, entry.page)
-      end,
-    }, function(entry)
-      if entry then
-        go(s, entry.page, anchor_at(s, entry.page, entry.x, entry.y), true)
-      end
-    end)
-  end
-
+---@return string
+local function outline_stamp(s)
   local stat = uv.fs_stat(s.path)
-  -- the pages of a reflowable document follow its layout
-  local stamp = (stat and stamp_of(stat) or "") .. (s.laid_out and "@" .. s.laid_out.key or "")
+  return (stat and stamp_of(stat) or "") .. (s.laid_out and "@" .. s.laid_out.key or "")
+end
+
+--- Read the outline of `s`, unless it was read already, and call `use` once `s.outline` has it.
+---@param s PdfView.Session
+---@param use fun()
+---@param quiet? boolean say nothing when it cannot be read
+local function with_outline(s, use, quiet)
+  local stamp = outline_stamp(s)
   if s.outline and s.outline.stamp == stamp then
-    return choose(s.outline.entries)
+    return use()
   end
   session.use_layout(s)
   mupdf.outline(s.path, function(err, entries)
@@ -1074,10 +1077,111 @@ local function pick_outline(s)
       return
     end
     if err or not entries then
-      return notify("cannot read the outline: " .. tostring(err), vim.log.levels.WARN)
+      if not quiet then
+        notify("cannot read the outline: " .. tostring(err), vim.log.levels.WARN)
+      end
+      return
     end
-    s.outline = { stamp = stamp, entries = entries }
-    choose(entries)
+    s.outline = { stamp = stamp, entries = entries, order = sections.order(entries) }
+    use()
+  end)
+end
+
+--- Pick one of the document's bookmarks and go to where it leads. The section on screen is marked.
+---@param s PdfView.Session
+local function pick_outline(s)
+  with_outline(s, function()
+    local entries = s.outline.entries
+    if #entries == 0 then
+      return notify("this document has no outline")
+    end
+    local current = sections.at(s)
+    local index
+    for position, entry in ipairs(entries) do
+      index = entry == current and position or index
+    end
+    vim.ui.select(entries, {
+      prompt = "Outline",
+      kind = "pdf-view.outline",
+      format_item = function(entry)
+        local here = entry == current and "  ●" or ""
+        return ("%s%s  (p. %d)%s"):format(("  "):rep(entry.depth), entry.title, entry.page, here)
+      end,
+      -- snacks.nvim's picker takes its own options here: open on the section on screen. Other pickers ignore this.
+      snacks = index and {
+        on_show = function(picker)
+          pcall(function()
+            picker.list:set_target(index)
+          end)
+        end,
+      } or nil,
+    }, function(entry)
+      if entry then
+        go(s, entry.page, anchor_at(s, entry.page, entry.x, entry.y), true)
+      end
+    end)
+  end)
+end
+
+--- Go to the next section of the outline, or the previous one, as a jump.
+---@param s PdfView.Session
+---@param dir 1|-1
+local function step_section(s, dir)
+  local count = action_count1()
+  with_outline(s, function()
+    if #s.outline.entries == 0 then
+      return notify("this document has no outline")
+    end
+    local jump = s.section_jump
+    local entry = sections.step(s, dir, count, jump and jump.gen == s.gen and jump.entry or nil)
+    if not entry then
+      return notify(dir > 0 and "no section after this one" or "no section before this one")
+    end
+    go(s, entry.page, anchor_at(s, entry.page, entry.x, entry.y), true)
+    s.section_jump = { entry = entry, gen = s.gen }
+  end)
+end
+
+--- Read the outline ahead of time, for the section in the winbar. Not that of a book, which mutool has to lay out whole.
+---@param s PdfView.Session
+---@diagnostic disable-next-line: duplicate-set-field (a hook the module leaves empty)
+render.on_idle = function(s)
+  local stamp = outline_stamp(s)
+  if not config.options.winbar or s.reflowable or s.outline_asked == stamp then
+    return
+  end
+  s.outline_asked = stamp
+  with_outline(s, function()
+    refresh_winbar(s)
+  end, true)
+end
+
+--- Go to the page that the document itself calls `label`, or else to that page number.
+---@param s PdfView.Session
+---@param label string
+local function goto_label(s, label)
+  label = vim.trim(label)
+  local number = label:match("^%d+$") and tonumber(label)
+  session.use_layout(s)
+  mupdf.labelled(s.path, label, function(err, page)
+    if s.closed then
+      return
+    end
+    page = page or number
+    if not page or (s.count and (page < 1 or page > s.count)) then
+      return notify(err or ("there is no page `%s`"):format(label), vim.log.levels.WARN)
+    end
+    go(s, page, TOP, true)
+  end)
+end
+
+--- Prompt for a page and go to it.
+---@param s PdfView.Session
+local function prompt_page(s)
+  vim.ui.input({ prompt = "Go to page: " }, function(input)
+    if input and vim.trim(input) ~= "" and not s.closed then
+      goto_label(s, input)
+    end
   end)
 end
 
@@ -1479,6 +1583,8 @@ local ACTION_ORDER = {
   "up",
   "half_down",
   "half_up",
+  "line_down",
+  "line_up",
   "right",
   "left",
   "scroll_down",
@@ -1489,6 +1595,9 @@ local ACTION_ORDER = {
   "prev",
   "first",
   "last",
+  "goto_page",
+  "section_next",
+  "section_prev",
   "zoom_in",
   "zoom_out",
   "zoom_reset",
@@ -1550,6 +1659,20 @@ ACTIONS.half_up = {
   desc = "scroll up half a window, or previous page",
   run = function(s)
     half(s, -1)
+  end,
+}
+
+ACTIONS.line_down = {
+  desc = "scroll down a little, or next page",
+  run = function(s)
+    scroll_line(s, 1)
+  end,
+}
+
+ACTIONS.line_up = {
+  desc = "scroll up a little, or previous page",
+  run = function(s)
+    scroll_line(s, -1)
   end,
 }
 
@@ -1620,6 +1743,25 @@ ACTIONS.last = {
   desc = "last page, or page {count}",
   run = function(s)
     go(s, action_count() > 0 and action_count() or math.huge, TOP, true)
+  end,
+}
+
+ACTIONS.goto_page = {
+  desc = "go to a page by its number, or by what the document calls it (xii)",
+  run = prompt_page,
+}
+
+ACTIONS.section_next = {
+  desc = "next section of the outline ({count} sections ahead)",
+  run = function(s)
+    step_section(s, 1)
+  end,
+}
+
+ACTIONS.section_prev = {
+  desc = "start of the section, or the previous one",
+  run = function(s)
+    step_section(s, -1)
   end,
 }
 
@@ -1825,14 +1967,14 @@ ACTIONS.close = {
 ACTIONS.help = {
   desc = "show this help",
   run = function()
-    local lines = { "pdf-view keys" }
+    local lines = {}
     for _, action in ipairs(ACTION_ORDER) do
       local keys = (config.options.keymaps or {})[action]
       if keys and #keys > 0 then
-        lines[#lines + 1] = ("  %-24s %s"):format(table.concat(keys, " "), ACTIONS[action].desc)
+        lines[#lines + 1] = (" %-24s %s"):format(table.concat(keys, " "), ACTIONS[action].desc)
       end
     end
-    vim.notify(table.concat(lines, "\n"), vim.log.levels.INFO, { title = "pdf-view" })
+    require("pdf-view.help").open(lines)
   end,
 }
 
@@ -1942,6 +2084,8 @@ end
 function M.goto_page(s, page)
   go(s, page, TOP, true)
 end
+
+M.goto_label = goto_label
 
 --- Zoom to `zoom` times the fitted size, between 1 and `max_zoom`.
 ---@param s PdfView.Session

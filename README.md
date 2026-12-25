@@ -109,7 +109,7 @@ require("pdf-view").open("paper.pdf")
 ```
 
 The viewer is a regular buffer named after the file, so buffer lists, `:bdelete`, session plugins and statuslines work
-as usual. Its winbar shows `paper.pdf   3 / 11`; for a statusline use `require("pdf-view").status()` (`3 / 11`, with
+as usual. Its winbar shows `paper.pdf   3 / 11`, and the section of the outline that is on screen; for a statusline use `require("pdf-view").status()` (`3 / 11`, with
 `width`, `x1.25` and `90°` added while fitted to the width, zoomed or turned).
 
 A session (`:mksession`, or a session plugin) brings the viewer back only when `'sessionoptions'` has `blank`, as it
@@ -124,7 +124,8 @@ it: each window turns its pages, fits, zooms and rotates them on its own. The ne
 The window that showed the PDF first keeps the viewer's own buffer, and the position remembered for next time is the one
 of the window used last. Floating windows, such as a picker's preview, show the same page as the viewer.
 
-A PDF opens where you left it, even after restarting Neovim. The viewer keeps the page, fit, zoom, rotation and
+A PDF opens where you left it, even after restarting Neovim, or after a crash (the position is saved a few seconds
+after you move). The viewer keeps the page, fit, zoom, rotation and
 [named marks](#jumps-and-marks) of the last 100 documents in `stdpath("state")/pdf-view/positions.json`.
 Set `remember_position = false` to keep positions and marks in memory only.
 
@@ -142,6 +143,7 @@ take a count.
 | `j` `<Down>`                 | scroll down; at the bottom edge (or when not zoomed) next page. `5j`: five times |
 | `k` `<Up>`                   | scroll up; at the top edge (or when not zoomed) previous page                   |
 | `<C-d>` `<C-u>`              | scroll down / up half a window, turning the page at the edge as `j` `k` do      |
+| `<C-e>` `<C-y>`              | scroll down / up a little, for lining something up                              |
 | `l` `<Right>`                | scroll right; at the right edge (or when not zoomed) next page                  |
 | `h` `<Left>`                 | scroll left; at the left edge (or when not zoomed) previous page                |
 | mouse wheel                  | like `j` `k` `l` `h` in the viewer under the mouse, wherever the cursor is       |
@@ -149,6 +151,8 @@ take a count.
 | `<PageUp>` `<BS>` `<C-b>`    | previous page, always                                                           |
 | `gg` `<Home>`                | first page; `12gg` goes to page 12                                              |
 | `G` `<End>`                  | last page; `12G` goes to page 12                                                |
+| `gp`                         | go to a page by its number, or by the one printed on it (`xii`); see [Page numbers](#page-numbers) |
+| `]]` `[[`                    | next section of the outline / start of this one, or the previous one            |
 | `+` `=`                      | zoom in (`3+`: three steps)                                                     |
 | `-`                          | zoom out; from a width/height/content fit, back to the whole page               |
 | `0`                          | fit the whole page to the window                                                |
@@ -175,7 +179,7 @@ take a count.
 | `i`                          | recolour the pages (dark mode), or stop; see [Dark mode](#dark-mode)            |
 | `r`                          | re-render the current page                                                      |
 | `q`                          | close the viewer (never quits Neovim)                                           |
-| `g?`                         | show this list                                                                  |
+| `g?`                         | show this list in a window, until `q`                                           |
 
 > [!NOTE]
 > `<Space>` is deliberately unbound so `<leader>` mappings keep working.
@@ -257,13 +261,24 @@ from.
 `gO` lists the document's bookmarks, indented by depth, through `vim.ui.select` (a picker such as snacks.nvim's if you
 use one) and jumps to the chosen page. When a bookmark leads to a point of its page, as one for a section in the middle
 of a page does, a zoomed or width-fitted page starts with that point at the top of the window. Documents without
-bookmarks say so.
+bookmarks say so. The section on screen is marked with `●`, and snacks.nvim's picker opens on it.
+
+`]]` goes to the next section and `[[` to the start of the one on screen, or to the previous one when that is on screen
+already (`3]]`: three sections ahead). Both are jumps. The winbar shows the title of the section on screen after the
+file's name: the outline is read once the first pages are drawn. That of an e-book is only read when you ask for it.
 
 <div align="center">
 
 <img src="assets/screenshot-outline.png" width="800" alt="The document's outline in a picker">
 
 </div>
+
+### Page numbers
+
+Books often number their pages i, ii, iii and start again at 1, so the page printed "214" is not the 214th of the file.
+When a PDF says what it calls its pages, the winbar shows that first, `xii (14 / 300)`, and `gp` goes to a page by it:
+type `xii`, or `214` for the page the table of contents means. In other documents `gp` takes the page's place in the
+file, as `214G` always does.
 
 ### Links
 
@@ -398,6 +413,8 @@ require("pdf-view").setup({
     up = { "k", "<Up>" },
     half_down = { "<C-d>" },                  -- half a window; `3<C-d>`: three halves
     half_up = { "<C-u>" },
+    line_down = { "<C-e>" },                  -- a quarter of `pan_step`
+    line_up = { "<C-y>" },
     right = { "l", "<Right>" },
     left = { "h", "<Left>" },
     scroll_down = { "<ScrollWheelDown>" },   -- the wheel; `{}` leaves it to Neovim
@@ -408,6 +425,9 @@ require("pdf-view").setup({
     prev = { "<PageUp>", "<BS>", "<C-b>" },
     first = { "gg", "<Home>" },
     last = { "G", "<End>" },
+    goto_page = { "gp" },                    -- by number, or by what the document calls the page
+    section_next = { "]]" },
+    section_prev = { "[[" },
     zoom_in = { "+", "=" },
     zoom_out = { "-" },
     zoom_reset = { "0" },
@@ -468,10 +488,12 @@ or a notes plugin can drive a viewer:
 local pdf = require("pdf-view")
 pdf.action("next", { count = 2 })    -- any name of `keymaps`; `buf` (default: current), `count` (default: v:count)
 pdf.goto_page(12)                    -- a jump, as 12G; clamped to the document
+pdf.goto_label("xii")                -- the page the document calls that, as gp
 pdf.set_zoom(1.5)                    -- times the fitted size, up to max_zoom
 pdf.set_fit("width")                 -- "page" | "width" | "height" | "content", at zoom 1
 pdf.search("theorem", { backward = true }) -- as / or ?; n and N step on
-pdf.get()                            -- { buf, path, page, last, count, fit, zoom }, nil off a viewer
+pdf.get()                            -- { buf, path, page, last, count, fit, zoom, rotation, label, section },
+                                     -- nil off a viewer
 ```
 
 Each takes `{ buf = n }` for a viewer in another buffer (it runs in that viewer's window, and the cursor stays where
@@ -659,8 +681,8 @@ that is ever drawn and uploaded, however deep the zoom, and scrolling costs the 
 
 Search has a worker of its own, so that it does not hold up the pages. It hands over the match rectangles as it finds
 them, and the first worker draws the highlights onto the pages that have matches. It keeps the text of up to 400 pages,
-so searching for something else is faster, and stops once it has been idle for 30 seconds. The outline is read by the
-same worker and cached until the file changes.
+so searching for something else is faster, and stops once it has been idle for 30 seconds. The outline is read by
+the first one and cached until the file changes.
 
 When keys come faster than pages can be drawn (a held `j`), the page being drawn is finished and shown, and the next
 one drawn is the latest asked for. A page that takes longer than 0.3 s says `rendering…` in the winbar.
@@ -688,6 +710,8 @@ lua/pdf-view/
                   and its match picker, outline, links (to pages, other PDFs, addresses), page text, jumps and marks,
                   SyncTeX forward and inverse search, facing pages, recolouring; the buffer and wheel mappings
   cursor.lua      hiding the cursor while a viewer is focused
+  help.lua        the window that lists the keys
+  sections.lua    which section of the outline is on screen, and which is next (pure)
   layout.lua      fitting a page into whole terminal cells; zoomed viewports (pure)
   rotation.lua    turning pages a quarter turn: sizes, points, rectangles and destinations on the turned page (pure)
   search.lua      search results: parsing, stepping, highlight strings (pure)
