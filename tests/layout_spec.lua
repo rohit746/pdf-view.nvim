@@ -321,3 +321,26 @@ describe("layout.viewport for continuous scrolling", function()
     truthy(above.vy < 0, "past the top")
   end)
 end)
+
+describe("layout.grid", function()
+  it("lays the pages out in whole slots, the windowful that holds the page selected", function()
+    for _, case in ipairs({ { 80, 24 }, { 200, 60 }, { 20, 8 }, { 400, 100 }, { 3, 2 } }) do
+      for _, selected in ipairs({ 1, 17, 50 }) do
+        local grid = layout.grid(50, selected, case[1], case[2], 10, 20, 612 / 792)
+        local label = vim.inspect({ case, selected, grid })
+        harness.truthy(grid.first <= selected and selected <= grid.last, label)
+        harness.truthy(grid.cols <= case[1] and grid.rows <= case[2] and grid.cols <= layout.MAX_CELLS, label)
+        eq(0, (grid.first - 1) % (grid.columns * grid.lines), label)
+        local row, col = layout.slot(grid, grid.last)
+        harness.truthy(row + grid.slot_rows <= grid.pad_top + grid.rows, label)
+        harness.truthy(col + grid.slot_cols <= grid.pad_left + grid.cols, label)
+      end
+    end
+  end)
+
+  it("does not blow up the pages of a short document to fill the window", function()
+    local grid = layout.grid(2, 1, 250, 60, 10, 20, 612 / 792)
+    eq(2, grid.columns)
+    harness.truthy(grid.slot_cols <= 36)
+  end)
+end)

@@ -7,6 +7,7 @@ local config = require("pdf-view.config")
 local kitty = require("pdf-view.kitty")
 local layout = require("pdf-view.layout")
 local mupdf = require("pdf-view.mupdf")
+local overlay = require("pdf-view.overlay")
 local placeholder = require("pdf-view.placeholder")
 local positioned = require("pdf-view.positioned")
 local search = require("pdf-view.search")
@@ -978,8 +979,94 @@ local function show(s, page, opts)
     draw(info)
   end
 
+  --- The pages of the document as small pictures, those around the selected one, drawn as one image.
+  ---@param count integer
+  ---@param sample { width: number, height: number } the size of a page
+  local function draw_overview(count, sample)
+    local overview = s.overview --[[@as PdfView.Overview]]
+    overview.selected = math.max(1, math.min(overview.selected, count))
+    s.count = count
+    local grid =
+      layout.grid(count, overview.selected, cols, rows, cell.w, cell.h, math.max(0.2, sample.width / sample.height))
+    local shrink = math.min(1, config.options.max_pixels / math.max(grid.cols * cell.w, grid.rows * cell.h))
+    local w, h = cell.w * shrink, cell.h * shrink -- a cell in the image
+    ---@type PdfView.Fit
+    local fit = {
+      cols = grid.cols,
+      rows = grid.rows,
+      width = math.max(1, math.floor(grid.cols * w + 0.5)),
+      height = math.max(1, math.floor(grid.rows * h + 0.5)),
+      pad_left = grid.pad_left,
+      pad_top = grid.pad_top,
+    }
+    local parts = {} ---@type PdfView.SheetPart[]
+    local recolor = recolor_spec(s)
+    local key_parts = { stamp, "overview", grid.first, grid.last, grid.slot_cols, fit.width, fit.height, recolor }
+    local cache_key = cache_name(table.concat(key_parts, ":"))
+
+    local function shown(err, png)
+      if gen ~= s.gen then
+        return
+      end
+      s.job = nil
+      if err then
+        return fail(err)
+      end
+      s.shown_gen = gen
+      present_late(s, win, png, { count = count, page = s.page, width = 1, height = 1, reflowable = false }, fit, rows)
+      M.on_overview(s, win, grid)
+    end
+    local cached = s.cache[cache_key]
+    if cached and uv.fs_stat(cached) then
+      session.touch(s, cache_key)
+      return shown(nil, cached)
+    end
+
+    local function add(number)
+      if number > grid.last then
+        s.job = start_render(s, cache_key, function(out, cb)
+          return mupdf.render_sheet(s.path, fit.width, fit.height, parts, out, cb, recolor)
+        end, shown)
+        return note_slow(s)
+      end
+      sheet_of(s, stamp, number, number, false, function(job)
+        s.job = job
+      end, function(err, info)
+        if gen ~= s.gen then
+          return
+        end
+        s.job = nil
+        if err or not info then
+          return fail(err or "mutool returned no page information")
+        end
+        local row, col = layout.slot(grid, number)
+        -- inside the slot, above the row of the number, in the middle
+        local room_w, room_h = math.max(1, grid.slot_cols - 2) * w, math.max(1, grid.slot_rows - 2) * h
+        local scale = math.min(room_w / info.width, room_h / info.height)
+        local page_w, page_h = info.width * scale, info.height * scale
+        local x = (col - grid.pad_left) * w + (grid.slot_cols * w - page_w) / 2
+        local y = (row - grid.pad_top + 1) * h + (room_h - page_h)
+        parts[#parts + 1] = {
+          page = number,
+          scale_x = scale,
+          scale_y = scale,
+          dx = x,
+          dy = y,
+          clip = { x, y, x + page_w, y + page_h },
+          rotation = s.rotation,
+        }
+        add(number + 1)
+      end)
+      note_slow(s)
+    end
+    add(grid.first)
+  end
+
   ---@param info PdfView.PageInfo
   draw = function(info, sheets, cy)
+    if s.overview then
+      return draw_overview(info.count, info.parts and info.parts[1] or info)
+    end
     if session.continuous(s) and s.scrolled and not sheets then
       -- scrolled past the page's edges: from the page at the top of the window into the ones below it
       return strip(s, stamp, info, cols, rows, cell, function(job)
@@ -1099,6 +1186,8 @@ local function relayout(s)
     M.on_file_changed(s) -- before the watcher does, which then finds nothing new
   elseif key ~= s.requested_key then
     show(s)
+  elseif s.overview and s.overview.windows then
+    overlay.move(win, s.overview.windows, s.overview.labels)
   end
 end
 
@@ -1161,6 +1250,10 @@ M.on_idle = function() end
 --- Called when a page was put on screen, or another part of it. `viewer` saves the position here.
 ---@type fun(s: PdfView.Session)
 M.on_shown = function() end
+
+--- Called when the overview is on screen, laid out as `grid`. `actions` puts the numbers on the pages here.
+---@type fun(s: PdfView.Session, win: integer, grid: PdfView.Grid)
+M.on_overview = function() end
 
 M.show = show
 M.relayout = relayout

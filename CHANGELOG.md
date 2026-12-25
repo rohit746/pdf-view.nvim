@@ -13,6 +13,8 @@ All notable changes to this project are documented here. The format follows
   `gO` marks it (snacks.nvim's picker opens on it). The actions are `section_next` and `section_prev`.
 - PDFs that number their pages themselves (i, ii, 1, 2, ...) show that in the winbar, `xii (14 / 300)`, and `gp` goes
   to a page by it, or by its place in the file. The action is `goto_page`, and `goto_label()` does it from Lua.
+- `o` shows the pages as small pictures, to find one by its looks and go to it with `<CR>` or a click. The actions are
+  `overview` and `open_page`.
 - Drag over text with the mouse to select it, and yank it with `y`. `highlight.selection` is its colour. The actions are
   `mouse_press`, `mouse_drag` and `mouse_release`; set them to `{}` to leave the left button to Neovim.
 - Click a link to follow it, or press `F` (`link_hints`) for letters on the links on screen and type one.

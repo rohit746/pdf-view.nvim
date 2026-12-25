@@ -143,6 +143,8 @@ The keys that move, zoom or step between matches accept a count.
                           the mouse was typeset from: see |pdf-view-synctex|
   d                       show facing pages side by side, or one page at a
                           time: see |pdf-view-spread|
+  o                       show the pages as small pictures and pick one with
+                          `<CR>` or a click: see |pdf-view-overview|
   i                       recolour the pages (dark mode), or stop: see
                           |pdf-view-recolor|
   r                       re-render the current page
@@ -293,6 +295,14 @@ and 3, 4 and 5, as a book with a cover opens. `d` pairs them as "on" when
 `spread` is "off". The pair is fitted, zoomed and scrolled as one page, and
 page turns move two pages. Search, links, the page text and SyncTeX cover
 both pages. E-books show one page at a time.
+
+                                                           *pdf-view-overview*
+`o` shows the pages as small pictures, a windowful at a time. The movement
+keys and the wheel move the selection, `<PageDown>` and `<PageUp>` go on by a
+windowful, and `gg` and `G` work as usual. `<CR>` or a click goes to a page,
+as a jump. `o`, `q` or `<Esc>` leaves without moving, and any other key leaves
+and does what it does on the page. It needs Kitty graphics. The numbers are
+drawn in the highlight groups `PdfViewNumber` and `PdfViewHint` (selected).
 
                                                             *pdf-view-recolor*
 `i` recolours the pages, and `i` again shows them as they are. `recolor`
@@ -518,6 +528,8 @@ CONFIGURATION                                              *pdf-view-config*
         mark_delete = { "gM" },
         inverse_search = { "<2-LeftMouse>" }, -- see |pdf-view-synctex|
         spread = { "d" },
+        overview = { "o" },
+        open_page = { "<CR>" },  -- in the overview
         recolor = { "i" },
         reload = { "r" },
         close = { "q" },

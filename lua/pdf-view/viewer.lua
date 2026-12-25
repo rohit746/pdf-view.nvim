@@ -394,6 +394,10 @@ function M.attach(buf)
         if s.closed or #vim.fn.win_findbuf(buf) > 0 then
           return
         end
+        if s.overview then
+          session.close_overview(s)
+          s.requested_key = nil -- the page is shown again on BufWinEnter
+        end
         stop_worker_later(s)
         if terminal.placement() == "positioned" then
           return -- `positioned` takes a page away from a window that no longer shows it

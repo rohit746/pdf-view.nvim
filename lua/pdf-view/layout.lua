@@ -233,6 +233,68 @@ function M.sheet(infos, gap)
   }
 end
 
+-- the width of a small page in the overview, in cells, as near as the window allows, and the widest it gets when there
+-- are only a few
+local THUMB_COLS = 20
+local THUMB_MAX_COLS = 36
+
+---@class PdfView.Grid
+---@field columns integer small pages next to each other
+---@field lines integer and below each other
+---@field slot_cols integer cells from one to the next
+---@field slot_rows integer the last row of a slot holds the page's number
+---@field first integer the first page in the window
+---@field last integer
+---@field cols integer cells of the whole grid
+---@field rows integer
+---@field pad_left integer
+---@field pad_top integer
+
+--- How the pages of a document are laid out in a window as small pictures, a windowful at a time: the one that holds
+--- page `selected`.
+---@param count integer pages in the document
+---@param selected integer
+---@param win_cols integer
+---@param win_rows integer
+---@param cell_w number
+---@param cell_h number
+---@param aspect number width of a page divided by its height
+---@return PdfView.Grid
+function M.grid(count, selected, win_cols, win_rows, cell_w, cell_h, aspect)
+  local max_cols = math.max(1, math.min(win_cols, M.MAX_CELLS))
+  local max_rows = math.max(1, math.min(win_rows, M.MAX_CELLS))
+  local columns = math.max(1, math.min(count, math.floor(max_cols / THUMB_COLS)))
+  local slot_cols = math.min(math.floor(max_cols / columns), THUMB_MAX_COLS)
+  -- a cell of space on either side, the row of the number, and one of space above
+  local slot_rows = math.ceil(math.max(1, slot_cols - 2) * cell_w / aspect / cell_h) + 2
+  slot_rows = math.max(1, math.min(slot_rows, max_rows))
+  local lines = math.max(1, math.floor(max_rows / slot_rows))
+  local first = math.floor((selected - 1) / (columns * lines)) * columns * lines + 1
+  local cols, rows = columns * slot_cols, lines * slot_rows
+  return {
+    columns = columns,
+    lines = lines,
+    slot_cols = slot_cols,
+    slot_rows = slot_rows,
+    first = first,
+    last = math.min(count, first + columns * lines - 1),
+    cols = cols,
+    rows = rows,
+    pad_left = math.floor((win_cols - cols) / 2),
+    pad_top = math.floor((win_rows - rows) / 2),
+  }
+end
+
+--- The cell in the window's text area at the top left of the slot of page `page` in `grid`.
+---@param grid PdfView.Grid
+---@param page integer
+---@return integer row, integer col
+function M.slot(grid, page)
+  local index = page - grid.first
+  return grid.pad_top + math.floor(index / grid.columns) * grid.slot_rows,
+    grid.pad_left + index % grid.columns * grid.slot_cols
+end
+
 --- Text size, in points, that reflowable documents are laid out with.
 M.REFLOW_EM = 12
 --- How many pixels of a terminal cell's height one point of text takes at `text_scale` 1: twelve-point text is then

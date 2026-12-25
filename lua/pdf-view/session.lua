@@ -4,6 +4,7 @@ local config = require("pdf-view.config")
 local cursor = require("pdf-view.cursor")
 local kitty = require("pdf-view.kitty")
 local mupdf = require("pdf-view.mupdf")
+local overlay = require("pdf-view.overlay")
 local positioned = require("pdf-view.positioned")
 local search = require("pdf-view.search")
 local sections = require("pdf-view.sections")
@@ -50,6 +51,12 @@ local WINDOW_OPTIONS = {
 local MUTED_HIGHLIGHTS = { "Search", "CurSearch", "IncSearch", "Visual", "VisualNOS" }
 local NO_HIGHLIGHT = "PdfViewNone"
 
+---@class PdfView.Overview
+---@field selected integer
+---@field grid? PdfView.Grid how the pages are laid out, once they are on screen
+---@field labels? PdfView.Label[] their numbers, in page order
+---@field windows? integer[] and the windows of those
+
 ---@class PdfView.Session
 ---@field buf integer
 ---@field path string absolute path of the PDF
@@ -94,6 +101,7 @@ local NO_HIGHLIGHT = "PdfViewNone"
 --- where the left mouse button went down; `native` when that was not on a page, and Neovim does what it does then
 ---@field entered_with? { mouse: table, time: number } where the mouse was when the buffer was entered, which a click did
 --- if it was there
+---@field overview? PdfView.Overview the pages are shown as small pictures
 ---@field gen integer incremented by every render request
 ---@field shown_gen? integer the `gen` of the request that is on screen
 ---@field frames? integer images put on screen so far
@@ -538,10 +546,6 @@ local function update_winbar(s, win)
     local first = s.searching and not (s.search and s.search.partial) -- nothing found yet
     found = ("/%s %s   "):format(needle, first and "searching…" or search.progress(s.search))
   end
-  if s.slow then
-    found = "rendering…   " .. found
-  end
-
   local section = sections.at(s)
   local title = section and section.title or ""
   if vim.fn.strchars(title) > 40 then
@@ -550,6 +554,13 @@ local function update_winbar(s, win)
   local pages = ("%s / %s"):format(M.pages_label(s), s.count or "?")
   if s.label and s.label ~= tostring(s.page) then
     pages = ("%s (%s)"):format(s.label, pages) -- what the document calls the page, then which one it is
+  end
+  if s.overview then
+    title, found = "", "overview   "
+    pages = ("%d / %s"):format(s.overview.selected, s.count or "?")
+  end
+  if s.slow then
+    found = "rendering…   " .. found
   end
   local text = (" %s%s%%=%s%s%s "):format(
     escape(vim.fn.fnamemodify(s.path, ":t")),
@@ -633,10 +644,20 @@ local function wrap_text(text, cols)
   return lines
 end
 
+--- Take the overview of `s` away. The page has to be shown again.
+---@param s PdfView.Session
+function M.close_overview(s)
+  if s.overview then
+    overlay.clear(s.overview.windows)
+    s.overview = nil
+  end
+end
+
 ---@param s PdfView.Session
 ---@param win integer
 ---@param text string
 local function display_message(s, win, text)
+  M.close_overview(s)
   positioned.clear(s)
   vim.api.nvim_buf_clear_namespace(s.buf, ns, 0, -1)
   s.grid_key, s.grid = nil, nil
@@ -653,6 +674,7 @@ local function destroy(s)
   end
   s.closed = true
   s.gen = s.gen + 1
+  M.close_overview(s)
   if s.job then
     s.job:kill(15)
   end

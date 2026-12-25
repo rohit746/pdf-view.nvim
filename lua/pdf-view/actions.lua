@@ -141,6 +141,15 @@ end
 
 local JUMP_LIMIT = 100 -- as in Vim
 
+--- Take the overview away, for what is shown next instead.
+---@param s PdfView.Session
+---@return boolean was whether it was there: then something has to be shown
+local function leave_overview(s)
+  local was = s.overview ~= nil
+  session.close_overview(s)
+  return was
+end
+
 --- Go back to `where`, with the fit, zoom and rotation it had.
 ---@param s PdfView.Session
 ---@param where PdfView.Position
@@ -148,6 +157,7 @@ local function restore(s, where)
   if s.closed then
     return
   end
+  leave_overview(s)
   s.mode, s.zoom, s.cx, s.cy = where.mode, where.zoom, where.cx, where.cy
   s.rotation = where.rotation or s.rotation
   s.scrolled = where.scrolled
@@ -243,7 +253,7 @@ local function go(s, page, anchor, jump)
     record_jump(s)
   end
   page = session.spread_range(s, math.max(1, math.min(page, s.count or page)), s.count)
-  if page == (s.target or s.page) and s.slot ~= 0 then
+  if not leave_overview(s) and page == (s.target or s.page) and s.slot ~= 0 then
     if not (jump and anchor and uses_viewport(s)) then
       return
     end
@@ -304,7 +314,7 @@ end
 ---@param s PdfView.Session
 ---@param mode PdfView.FitMode
 local function set_mode(s, mode)
-  if s.mode == mode and s.zoom == 1 then
+  if not leave_overview(s) and s.mode == mode and s.zoom == 1 then
     return
   end
   s.mode, s.zoom, s.scrolled = mode, 1, nil
@@ -343,7 +353,7 @@ local function set_zoom(s, zoom)
   if math.abs(zoom - 1) < 0.01 then
     zoom = 1
   end
-  if zoom == s.zoom then
+  if not leave_overview(s) and zoom == s.zoom then
     return
   end
   if (s.mode == "page" or s.mode == "content") and s.zoom == 1 then
@@ -414,6 +424,54 @@ local function pan(s, dx, dy, steps, fraction)
   return moved
 end
 
+--- Highlight the number of the selected page of the overview.
+---@param s PdfView.Session
+local function mark_selected(s)
+  local overview = s.overview
+  if not (overview and overview.grid) then
+    return
+  end
+  for index, window in ipairs(overview.windows or {}) do
+    local selected = overview.grid.first + index - 1 == overview.selected
+    overlay.highlight(window, selected and "PdfViewHint" or "PdfViewNumber")
+  end
+end
+
+---@diagnostic disable-next-line: duplicate-set-field (a hook the module leaves empty)
+render.on_overview = function(s, win, grid)
+  local overview = s.overview --[[@as PdfView.Overview]]
+  overlay.clear(overview.windows)
+  overview.grid = grid
+  local labels = {}
+  local width = math.max(1, grid.slot_cols - 2)
+  for page = grid.first, grid.last do
+    local row, col = layout.slot(grid, page)
+    local text = tostring(page):sub(1, width)
+    local left = math.floor((width - #text) / 2)
+    labels[#labels + 1] = {
+      row = row + grid.slot_rows - 1,
+      col = col + math.min(1, grid.slot_cols - 1),
+      text = (" "):rep(left) .. text .. (" "):rep(width - #text - left),
+    }
+  end
+  overview.windows, overview.labels = overlay.show(win, labels), labels
+  mark_selected(s)
+end
+
+--- Select page `page` of the overview, clamped to the document.
+---@param s PdfView.Session
+---@param page integer
+local function select_page(s, page)
+  local overview = s.overview --[[@as PdfView.Overview]]
+  overview.selected = math.max(1, math.min(page, s.count or page))
+  local grid = overview.grid
+  if s.job or not grid or overview.selected < grid.first or overview.selected > grid.last then
+    return show(s) -- another windowful
+  end
+  mark_selected(s)
+  refresh_winbar(s)
+end
+
 --- A movement key scrolls the page when it can, and otherwise turns it, landing at the start of the next page
 --- or the end of the previous one. Without zoom nothing can scroll, so these are plain page turns.
 ---@param s PdfView.Session
@@ -422,6 +480,10 @@ end
 ---@param fraction? number of the window per key press, `config.pan_step` by default
 local function move(s, dx, dy, fraction)
   local steps = action_count1()
+  if s.overview then
+    local columns = s.overview.grid and s.overview.grid.columns or 1
+    return select_page(s, s.overview.selected + (dx + dy * columns) * steps)
+  end
   if pan(s, dx, dy, steps, fraction or config.options.pan_step) then
     return show(s)
   end
@@ -542,6 +604,7 @@ end
 ---@param index integer
 local function goto_match(s, index)
   local match = s.search.matches[index]
+  leave_overview(s)
   record_jump(s)
   s.search.current = index
   if match_visible(s, match) then
@@ -778,6 +841,7 @@ local function show_synced(s, boxes)
     if err or not info then
       return notify("cannot read page " .. page .. ": " .. tostring(err), vim.log.levels.WARN)
     end
+    leave_overview(s)
     record_jump(s)
     next_sync = next_sync + 1
     s.synced = { id = next_sync, page = info.page, rects = rects }
@@ -1121,6 +1185,28 @@ local function with_outline(s, use, quiet)
     s.outline = { stamp = stamp, entries = entries, order = sections.order(entries) }
     use()
   end)
+end
+
+--- Show the pages of the document as small pictures, or go back to the page.
+---@param s PdfView.Session
+local function toggle_overview(s)
+  if leave_overview(s) then
+    return show(s)
+  end
+  if s.page_text or terminal.printed() then
+    -- a printed page would be cut and printed anew around the number of every page
+    return notify("the overview needs a terminal with Kitty graphics", vim.log.levels.WARN)
+  end
+  s.overview = { selected = s.target or s.page }
+  show(s)
+end
+
+--- Go to the page selected in the overview.
+---@param s PdfView.Session
+local function open_selected(s)
+  if s.overview then
+    go(s, s.overview.selected, TOP, true)
+  end
 end
 
 --- Pick one of the document's bookmarks and go to where it leads. The section on screen is marked.
@@ -1549,14 +1635,41 @@ local function pass_on(lhs)
   end
 end
 
---- The left mouse button went down: on a page, a drag from here selects its text. Anywhere else (another window, a
+--- The page of the overview of `s` under the mouse.
+---@param s PdfView.Session
+---@param mouse table from `getmousepos()`
+---@return integer?
+local function page_in_overview(s, mouse)
+  local grid = s.overview.grid
+  local info = vim.fn.getwininfo(mouse.winid)[1]
+  if not grid then
+    return nil
+  end
+  local row, col = mouse.winrow - 1 - info.winbar - grid.pad_top, mouse.wincol - 1 - info.textoff - grid.pad_left
+  if row < 0 or col < 0 or row >= grid.rows or col >= grid.cols then
+    return nil
+  end
+  local page = grid.first + math.floor(row / grid.slot_rows) * grid.columns + math.floor(col / grid.slot_cols)
+  return page <= grid.last and page or nil
+end
+
+--- The left mouse button went down: on a page of the overview it goes to that page; on a page, a drag from here selects its text. Anywhere else (another window, a
 --- status line to drag) the key does what it does without the mapping.
 ---@param s PdfView.Session the focused viewer
 ---@param lhs? string
 local function mouse_press(s, lhs)
   local mouse = vim.fn.getmousepos()
   local over = mouse.winid ~= 0 and session.sessions[vim.api.nvim_win_get_buf(mouse.winid)]
-  local at = over and not over.closed and not over.page_text and mouse_point(over, mouse)
+  if over and over.overview then
+    local page = page_in_overview(over, mouse)
+    if page then
+      vim.api.nvim_set_current_win(mouse.winid)
+      over.overview.selected = page
+      s.press, over.press = nil, nil
+      return open_selected(over)
+    end
+  end
+  local at = over and not (over.closed or over.page_text or over.overview) and mouse_point(over, mouse)
   s.press = nil
   if not at then
     s.press = { native = true }
@@ -1581,7 +1694,7 @@ local function mouse_drag(s, lhs)
       return
     end
     local here = entered.mouse.winid ~= 0 and vim.api.nvim_win_is_valid(entered.mouse.winid)
-    here = here and vim.api.nvim_win_get_buf(entered.mouse.winid) == s.buf and not s.page_text
+    here = here and vim.api.nvim_win_get_buf(entered.mouse.winid) == s.buf and not (s.page_text or s.overview)
     press = here and mouse_point(s, entered.mouse) or { native = true }
     s.press = press
   end
@@ -1886,6 +1999,8 @@ local ACTION_ORDER = {
   "mark_delete",
   "inverse_search",
   "spread",
+  "overview",
+  "open_page",
   "recolor",
   "reload",
   "close",
@@ -2224,6 +2339,16 @@ ACTIONS.spread = {
   end,
 }
 
+ACTIONS.overview = {
+  desc = "show the pages as small pictures, or go back to the page",
+  run = toggle_overview,
+}
+
+ACTIONS.open_page = {
+  desc = "in the overview: go to the page selected",
+  run = open_selected,
+}
+
 ACTIONS.recolor = {
   desc = "recolour the pages, or stop (dark mode)",
   run = function(s)
@@ -2314,6 +2439,39 @@ local function set_global_wheel()
   end
 end
 
+-- the actions that move the selection of the overview or leave it as it is; any other takes it away first
+local IN_OVERVIEW = { "down", "up", "left", "right", "half_down", "half_up", "line_down", "line_up" }
+vim.list_extend(IN_OVERVIEW, { "scroll_down", "scroll_up", "scroll_left", "scroll_right" })
+vim.list_extend(IN_OVERVIEW, { "overview", "open_page", "mouse_press", "mouse_drag", "mouse_release" })
+vim.list_extend(IN_OVERVIEW, { "rotate", "rotate_back", "recolor", "reload", "help" })
+
+--- What the action `name` does in the overview instead of what it does on a page.
+---@param s PdfView.Session
+---@param name string
+---@return boolean done
+local function run_in_overview(s, name)
+  local overview = s.overview --[[@as PdfView.Overview]]
+  local grid = overview.grid
+  local windowful = grid and grid.columns * grid.lines or 1
+  if name == "next" then
+    select_page(s, overview.selected + action_count1() * windowful)
+  elseif name == "prev" then
+    select_page(s, overview.selected - action_count1() * windowful)
+  elseif name == "first" then
+    select_page(s, action_count1())
+  elseif name == "last" then
+    select_page(s, action_count() > 0 and action_count() or s.count or 1)
+  elseif name == "close" or name == "search_clear" then
+    toggle_overview(s)
+  else
+    if not vim.tbl_contains(IN_OVERVIEW, name) then
+      toggle_overview(s)
+    end
+    return false
+  end
+  return true
+end
+
 --- Run the action `name` of `ACTIONS` in the viewer `s`, as its key does. `n` stands in for the count typed before
 --- the key (nil: `v:count`), and `lhs` is the key that was pressed (nil when no key was).
 ---@param s PdfView.Session
@@ -2323,7 +2481,11 @@ end
 local function run(s, name, n, lhs)
   local outer = given_count
   given_count = n
-  local ok, err = pcall(ACTIONS[name].run, s, lhs)
+  local ok, err = pcall(function()
+    if not (s.overview and run_in_overview(s, name)) then
+      ACTIONS[name].run(s, lhs)
+    end
+  end)
   given_count = outer
   if not ok then
     error(err, 0)
