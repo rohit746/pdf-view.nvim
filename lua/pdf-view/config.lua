@@ -37,7 +37,12 @@ local M = {}
 ---@field outline string[] pick a bookmark to jump to
 ---@field follow_link string[] pick a link on the page: go to its page, open another PDF in the viewer, or open its
 --- address with `vim.ui.open()`
----@field yank_text string[] yank the text of the page into the register given (`"+y`), linewise
+---@field link_hints string[] show letters on the links that are on screen, and follow the one whose letters are typed
+---@field mouse_press string[] the left mouse button: a drag from there selects text, a click follows a link
+---@field mouse_drag string[] the mouse moving with the button down
+---@field mouse_release string[] the button let go
+---@field yank_text string[] yank the text selected with the mouse, or else the text of the page, linewise, into the
+--- register given (`"+y`)
 ---@field show_text string[] show the text of the page in a scratch buffer in a split
 ---@field jump_back string[] back through the jump list (`gg`, `G`, bookmarks, searches and marks are jumps)
 ---@field jump_forward string[] forward through the jump list
@@ -86,7 +91,8 @@ local M = {}
 --- ignoring case. Any other address (a `file:` address, a PDF's Launch action) can start a program, so `f` asks first
 ---@field text_scale number size of the text of reflowable documents (EPUB, FB2, MOBI), which are laid out to fit the
 --- window, relative to the terminal's text
----@field highlight { match: string, current: string } `#rrggbb` colours multiplied onto search matches
+---@field highlight { match: string, current: string, selection: string } `#rrggbb` colours multiplied onto search
+--- matches and onto text selected with the mouse
 ---@field recolor PdfView.Recolor how pages are recoloured: not at all, with their brightness inverted but their hues
 --- kept (dark pages with light text), or in the colours of the `Normal` highlight (text and background)
 ---@field continuous boolean scrolling a page taller than the window (zoomed, or fitted to its width) goes on into
@@ -120,7 +126,7 @@ local defaults = {
   search_limit = 5000,
   link_schemes = { "http", "https", "mailto" },
   text_scale = 1,
-  highlight = { match = "#ffe14d", current = "#ff8c1a" },
+  highlight = { match = "#ffe14d", current = "#ff8c1a", selection = "#a6c8ff" },
   recolor = "off",
   spread = "off",
   continuous = false,
@@ -162,6 +168,10 @@ local defaults = {
     search_list = { "g/" },
     outline = { "gO" },
     follow_link = { "f" },
+    link_hints = { "F" },
+    mouse_press = { "<LeftMouse>" },
+    mouse_drag = { "<LeftDrag>" },
+    mouse_release = { "<LeftRelease>" },
     yank_text = { "y" },
     show_text = { "t" },
     jump_back = { "<C-o>" },
@@ -316,11 +326,11 @@ local function validate(opts)
   end
   if opts.highlight ~= nil then
     if type(opts.highlight) ~= "table" then
-      fail("highlight", "a table { match = '#rrggbb', current = '#rrggbb' }", opts.highlight)
+      fail("highlight", "a table { match = '#rrggbb', current = '#rrggbb', selection = '#rrggbb' }", opts.highlight)
     end
     for name, color in pairs(opts.highlight) do
-      if name ~= "match" and name ~= "current" then
-        error(("pdf-view: unknown highlight colour `%s` (use `match` and `current`)"):format(name), 3)
+      if not defaults.highlight[name] then
+        error(("pdf-view: unknown highlight colour `%s` (use `match`, `current` and `selection`)"):format(name), 3)
       end
       if type(color) ~= "string" or not color:match("^#%x%x%x%x%x%x$") then
         fail("highlight." .. name, "a colour like '#ffe14d'", color)

@@ -87,6 +87,13 @@ local NO_HIGHLIGHT = "PdfViewNone"
 ---@field fit? PdfView.Fit|PdfView.Viewport how the page on screen maps onto the window's cells
 ---@field synced? { id: integer, page: integer, rects: number[][] } where the latest forward search (SyncTeX) landed,
 --- highlighted until `<Esc>` or the file changes
+---@field selection? { id: integer, page: integer, rects: number[][], text: string } the text selected with the mouse,
+--- highlighted until `<Esc>`, a click, or the file changes
+---@field select_job? PdfView.Job the text being read while the mouse is dragged
+---@field press? { native?: boolean, page?: integer, x?: number, y?: number, row?: integer, col?: integer, moved?: boolean }
+--- where the left mouse button went down; `native` when that was not on a page, and Neovim does what it does then
+---@field entered_with? { mouse: table, time: number } where the mouse was when the buffer was entered, which a click did
+--- if it was there
 ---@field gen integer incremented by every render request
 ---@field shown_gen? integer the `gen` of the request that is on screen
 ---@field frames? integer images put on screen so far
@@ -709,6 +716,53 @@ function M.announce_page(s)
       data = { buf = s.buf, page = page, last = last, count = s.count },
     })
   end)
+end
+
+--- Where the rectangle `rect` of page `page`, in points of the page as it is shown (turned), is on screen: the cells of
+--- the window's text area it lies on, cut to what is in view. Nil when nothing of it is.
+---@param s PdfView.Session
+---@param page integer
+---@param rect number[]
+---@return { row: integer, col: integer, rows: integer, cols: integer }?
+function M.cells_of(s, page, rect)
+  local fit = s.fit --[[@as PdfView.Viewport?]]
+  if not fit or not s.geom or not M.pages_in_view(s)[page] then
+    return nil
+  end
+  local clip = { 0, 0, fit.width, fit.height } -- the part of the image that shows the page, in its pixels
+  local scale_x, scale_y, dx, dy
+  if fit.parts then -- a continuous view
+    for _, part in ipairs(fit.parts) do
+      if part.page == page then
+        clip, scale_x, scale_y, dx, dy = part.clip, part.scale_x, part.scale_y, part.dx, part.dy
+      end
+    end
+  else
+    local x, y = 0, 0 -- where the page lies on a sheet of facing pages
+    for _, part in ipairs(s.parts or {}) do
+      if part.page == page then
+        x, y = part.x, part.y
+      end
+    end
+    scale_x, scale_y = fit.scale or fit.width / s.geom.w, fit.scale or fit.height / s.geom.h
+    dx, dy = x * scale_x - (fit.x or 0), y * scale_y - (fit.y or 0)
+  end
+  if not scale_x then
+    return nil
+  end
+  local x0, y0 = math.max(clip[1], dx + rect[1] * scale_x), math.max(clip[2], dy + rect[2] * scale_y)
+  local x1, y1 = math.min(clip[3], dx + rect[3] * scale_x), math.min(clip[4], dy + rect[4] * scale_y)
+  if x1 <= x0 or y1 <= y0 then
+    return nil
+  end
+  local cell_w, cell_h = fit.width / fit.cols, fit.height / fit.rows
+  local row, col = math.floor(y0 / cell_h), math.floor(x0 / cell_w)
+  return {
+    row = fit.pad_top + row,
+    col = fit.pad_left + col,
+    rows = math.ceil(y1 / cell_h) - row,
+    cols = math.ceil(x1 / cell_w) - col,
+  }
 end
 
 --- "3" for the page on screen, "3-4" for two facing pages.

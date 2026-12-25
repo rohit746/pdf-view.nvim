@@ -1217,11 +1217,33 @@ done
       end)
       eq(nil, err)
       eq({
-        { text = "Website", uri = "https://example.com/" },
-        { text = "", uri = "mailto:someone@example.com" },
-        { text = "Results", page = 3 },
-        { text = "", page = 2 },
+        -- where they are, from the top-left corner
+        { text = "Website", uri = "https://example.com/", rect = { 70, 162, 250, 202 } },
+        { text = "", uri = "mailto:someone@example.com", rect = { 300, 162, 400, 202 } },
+        { text = "Results", page = 3, rect = { 70, 462, 250, 502 } },
+        { text = "", page = 2, rect = { 400, 692, 500, 742 } },
       }, links)
+    end)
+
+    it("reads the text between two points of a page, and where it is", function()
+      local function select(...)
+        local args = { ... }
+        local err, selection = await(function(cb)
+          args[#args + 1] = cb
+          mupdf.select(linked, 1, unpack(args))
+        end)
+        eq(nil, err)
+        return selection
+      end
+      local whole = select(60, 180, 400, 180) -- along the line at the top
+      eq("Website", vim.trim(whole.text))
+      eq(1, #whole.rects)
+      harness.near(72, whole.rects[1][1], 3)
+      truthy(whole.rects[1][2] > 150 and whole.rects[1][4] < 210, vim.inspect(whole.rects))
+      eq(whole, select(400, 180, 60, 180), "in either direction")
+      local part = select(60, 180, 130, 180)
+      truthy(#part.text > 0 and #part.text < 7 and ("Website"):sub(1, #part.text) == part.text, part.text)
+      eq(2, #select(60, 180, 400, 490).rects, "a rectangle for each line")
     end)
 
     it("says where on its page a link leads", function()

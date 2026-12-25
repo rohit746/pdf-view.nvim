@@ -83,10 +83,15 @@
 //     order. <page> is 1-based and clamped to the document. Empty for a page without text, such as a scanned one.
 //
 //   ["links", <page>]
-//     The links on a page, as a JSON array in reading order (top to bottom, then left to right). A link to a page of
+//     The links on a page, as a JSON array in reading order (top to bottom, then left to right), each with "rect": <where
+//     it is on the page>, [<x0>, <y0>, <x1>, <y1>] in points from the page's top-left corner. A link to a page of
 //     the document is {"text": <text>, "page": <1-based page>}, any other (a web address, an e-mail) is
 //     {"text": <text>, "uri": <uri>}. <text> is the text under the link, "" for an image. Links that lead nowhere
 //     are left out. <page> is 1-based and clamped to the document.
+//
+//   ["select", <page>, <x0>, <y0>, <x1>, <y1>]
+//     The text from one point of a page to another, in points from its top-left corner, as selecting it with the mouse
+//     does: {"text": <text>, "rects": [[<x0>, <y0>, <x1>, <y1>], ...]}, with a rectangle for each piece of a line.
 //
 //   ["dest", <fragment>]
 //     Where the fragment of a link from another document leads in this one ("#page=3&view=Fit",
@@ -572,6 +577,23 @@ function destination(target, uri) {
   return where;
 }
 
+// The rectangle <r> of a page with the bounds <bounds>, measured from the page's top-left corner.
+function fromCorner(r, bounds) {
+  return [r[0] - bounds[0], r[1] - bounds[1], r[2] - bounds[0], r[3] - bounds[1]];
+}
+
+function select(number, x0, y0, x1, y1) {
+  var count = openDocument().countPages();
+  var page = textOf(Math.max(1, Math.min(count, number || 1)) - 1);
+  var bounds = page.bounds;
+  var from = [x0 + bounds[0], y0 + bounds[1]];
+  var to = [x1 + bounds[0], y1 + bounds[1]];
+  var rects = page.text.highlight(from, to).map(function (quad) {
+    return rect(quad, bounds).split(",").map(Number);
+  });
+  return JSON.stringify({ text: rects.length > 0 ? String(page.text.copy(from, to) || "") : "", rects: rects });
+}
+
 function pageLinks(number) {
   var count = openDocument().countPages();
   number = Math.max(1, Math.min(count, number || 1));
@@ -582,7 +604,7 @@ function pageLinks(number) {
   for (var i = 0; i < found.length; i++) {
     var bounds = found[i].getBounds();
     var uri = found[i].getURI();
-    var link = { top: bounds[1], left: bounds[0] };
+    var link = { top: bounds[1], left: bounds[0], rect: fromCorner(bounds, page.getBounds()) };
     if (found[i].isExternal()) {
       link.uri = uri;
     } else {
@@ -610,9 +632,9 @@ function pageLinks(number) {
   return JSON.stringify(
     links.map(function (link) {
       if (link.uri !== undefined) {
-        return { text: link.text, uri: link.uri };
+        return { text: link.text, uri: link.uri, rect: link.rect };
       }
-      var out = { text: link.text, page: link.page };
+      var out = { text: link.text, page: link.page, rect: link.rect };
       if (link.at.x !== undefined) {
         out.x = link.at.x;
       }
@@ -883,6 +905,8 @@ function answer(request) {
       return JSON.stringify(plainText(request[2]));
     case "links":
       return pageLinks(request[2]);
+    case "select":
+      return select(request[2], request[3], request[4], request[5], request[6]);
     case "dest":
       return linkDestination(request[2]);
     case "search":

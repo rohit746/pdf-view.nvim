@@ -5,6 +5,7 @@ local config = require("pdf-view.config")
 local cursor = require("pdf-view.cursor")
 local layout = require("pdf-view.layout")
 local mupdf = require("pdf-view.mupdf")
+local overlay = require("pdf-view.overlay")
 local positions = require("pdf-view.positions")
 local render = require("pdf-view.render")
 local rotation = require("pdf-view.rotation")
@@ -109,6 +110,7 @@ end
 --- (`BufWinEnter`): a document rebuilt on every save would otherwise be searched whole each time for nothing.
 ---@param s PdfView.Session
 local function rescan(s)
+  s.selection = nil -- of the old text
   if not window_for(s) then
     s.search_stale = s.search_again ~= nil or s.search ~= nil
     return
@@ -291,6 +293,7 @@ function M.reload(s)
   s.outline = nil
   s.requested_key, s.requested_stamp = nil, nil
   s.locked = nil -- the password prompt was cancelled: ask again
+  s.selection = nil
   show(s)
   rescan(s)
 end
@@ -742,6 +745,10 @@ end
 
 ---@param s PdfView.Session
 local function clear_search(s)
+  if s.selection then
+    s.selection = nil
+    return show(s) -- the search stays until the next time
+  end
   cancel_search(s)
   if s.search or s.synced then
     s.search, s.synced = nil, nil
@@ -934,25 +941,33 @@ end
 
 --- The page under the cell at `row`, `col` (0-based, in the window's text area) of the viewer `s`, and the point of
 --- it there, in points from the top-left corner of the page as it is shown (turned), with the size of that page. Nil
---- off the page.
+--- off the page. With `on`, the point of that page nearest to the cell, wherever that is.
 ---@param s PdfView.Session
 ---@param row integer
 ---@param col integer
+---@param on? integer a page that is on screen
 ---@return integer? page, number? x, number? y, number? width, number? height
-local function point_at(s, row, col)
+local function point_at(s, row, col, on)
   local fit, geom = s.fit, s.geom
   if not (fit and geom) then
     return nil
   end
   local cx, cy = col - fit.pad_left + 0.5, row - fit.pad_top + 0.5
-  if cx < 0 or cy < 0 or cx > fit.cols or cy > fit.rows then
+  if not on and (cx < 0 or cy < 0 or cx > fit.cols or cy > fit.rows) then
     return nil
+  end
+  local function nearest(page, x, y, width, height)
+    return page, math.max(0, math.min(x, width)), math.max(0, math.min(y, height)), width, height
   end
   if fit.parts then -- a continuous view: the pages one below the other
     local px, py = cx * fit.width / fit.cols, cy * fit.height / fit.rows
     for _, part in ipairs(fit.parts) do
       local clip = part.clip
-      if px >= clip[1] and px <= clip[3] and py >= clip[2] and py <= clip[4] then
+      if on == part.page then
+        local x, y = (px - part.dx) / part.scale_x, (py - part.dy) / part.scale_y
+        return nearest(on, x, y, part.width, part.height)
+      end
+      if not on and px >= clip[1] and px <= clip[3] and py >= clip[2] and py <= clip[4] then
         return part.page, (px - part.dx) / part.scale_x, (py - part.dy) / part.scale_y, part.width, part.height
       end
     end
@@ -965,14 +980,37 @@ local function point_at(s, row, col)
     x, y = cx / fit.cols * geom.w, cy / fit.rows * geom.h
   end
   for _, part in ipairs(s.parts or {}) do -- facing pages: the one under the cell
-    if x >= part.x and x <= part.x + part.width and y >= part.y and y <= part.y + part.height then
+    if on == part.page then
+      return nearest(on, x - part.x, y - part.y, part.width, part.height)
+    end
+    if not on and x >= part.x and x <= part.x + part.width and y >= part.y and y <= part.y + part.height then
       return part.page, x - part.x, y - part.y, part.width, part.height
     end
   end
   if s.parts then
     return nil -- between the pages
   end
-  return s.page, x, y, geom.w, geom.h
+  return nearest(s.page, x, y, geom.w, geom.h)
+end
+
+--- The point of a page under the mouse, on the page before it is turned (see `point_at`), and the cell of the window's
+--- text area it is at. Nil off the page.
+---@param s PdfView.Session
+---@param mouse table from `getmousepos()`, over a window of `s`
+---@param on? integer
+---@return { page: integer, x: number, y: number, row: integer, col: integer }?
+local function mouse_point(s, mouse, on)
+  local info = vim.fn.getwininfo(mouse.winid)[1] -- `winrow` counts the winbar, `wincol` the sign and number columns
+  local row, col = mouse.winrow - 1 - info.winbar, mouse.wincol - 1 - info.textoff
+  if not on and (row < 0 or col < 0 or row >= info.height or col >= info.width - info.textoff) then
+    return nil -- on the winbar, the status line or the line between two windows
+  end
+  local page, x, y, width, height = point_at(s, row, col, on)
+  if not (page and x and y and width and height) then
+    return nil
+  end
+  x, y = rotation.unpoint(s.rotation, width, height, x, y)
+  return { page = page, x = x, y = y, row = row, col = col }
 end
 
 --- Open `source` at its line: in a window of the current tab that shows it, else in the previous window when that is
@@ -1034,13 +1072,11 @@ local function inverse_search(s, lhs)
     return
   end
   s = over
-  local info = vim.fn.getwininfo(mouse.winid)[1] -- `winrow` counts the winbar, `wincol` the sign and number columns
-  local page, x, y, width, height = point_at(s, mouse.winrow - 1 - info.winbar, mouse.wincol - 1 - info.textoff)
-  if not (page and x and y and width and height) then
+  local at = mouse_point(s, mouse) -- SyncTeX knows the page before it is turned
+  if not at then
     return
   end
-  x, y = rotation.unpoint(s.rotation, width, height, x, y) -- SyncTeX knows the page before it is turned
-  synctex.edit(s.path, page, x, y, function(err, source)
+  synctex.edit(s.path, at.page, at.x, at.y, function(err, source)
     if s.closed then
       return
     end
@@ -1048,7 +1084,7 @@ local function inverse_search(s, lhs)
       return notify("inverse search: " .. err, vim.log.levels.WARN)
     end
     if not source then
-      return notify(("inverse search: SyncTeX knows no source for this point of page %d"):format(page))
+      return notify(("inverse search: SyncTeX knows no source for this point of page %d"):format(at.page))
     end
     open_source(source)
   end)
@@ -1191,11 +1227,13 @@ end
 ---@param s PdfView.Session
 ---@param fetch fun(path: string, page: integer, cb: fun(err?: string, result?: T))
 ---@param done fun(err?: string, results?: T[])
-local function for_pages_on_screen(s, fetch, done)
-  local first, last = s.page, s.last or s.page
+---@param pages? integer[] these pages instead
+local function for_pages_on_screen(s, fetch, done, pages)
+  pages = pages or vim.fn.range(s.page, s.last or s.page)
   local results = {}
-  local function step(page)
-    if page > last then
+  local function step(index)
+    local page = pages[index]
+    if not page then
       return done(nil, results)
     end
     session.use_layout(s)
@@ -1207,10 +1245,10 @@ local function for_pages_on_screen(s, fetch, done)
         return done(err or "no answer")
       end
       results[#results + 1] = result
-      step(page + 1)
+      step(index + 1)
     end)
   end
-  step(first)
+  step(1)
 end
 
 --- "page 3", or "pages 3-4" for facing pages.
@@ -1372,10 +1410,24 @@ local function open_document(s, link)
   end)
 end
 
---- Pick one of the links on the page on screen and follow it: a link into the document jumps to where it leads, a link
+--- Follow a link of the viewer `s`: a link into the document jumps to where it leads, a link
 --- to another document that the viewer opens (a PDF) opens it in this window at the page it leads to, any other opens
---- with `vim.ui.open()`, a web address or an e-mail right away, another address once the user agrees. Facing pages
---- offer the links of both.
+--- with `vim.ui.open()`, a web address or an e-mail right away, another address once the user agrees.
+---@param s PdfView.Session
+---@param link PdfView.Link
+local function follow(s, link)
+  if link.page then
+    return go(s, link.page, anchor_at(s, link.page, link.x, link.y), true)
+  end
+  -- before `link_schemes`: a document the viewer opens itself starts no program, so it needs no question
+  local document = document_link(s, link.uri)
+  if document then
+    return open_document(s, document)
+  end
+  open_address(link.uri)
+end
+
+--- Pick one of the links on the page on screen from a list, and follow it. Facing pages offer the links of both.
 ---@param s PdfView.Session
 local function follow_link(s)
   local label = pages_on_screen(s)
@@ -1398,19 +1450,217 @@ local function follow_link(s)
         return link.text ~= "" and ("%s  (%s)"):format(link.text, target) or target
       end,
     }, function(link)
-      if not link then
-        return
+      if link then
+        follow(s, link)
       end
-      if link.page then
-        return go(s, link.page, anchor_at(s, link.page, link.x, link.y), true)
-      end
-      -- before `link_schemes`: a document the viewer opens itself starts no program, so it needs no question
-      local document = document_link(s, link.uri)
-      if document then
-        return open_document(s, document)
-      end
-      open_address(link.uri)
     end)
+  end)
+end
+
+--- The name typed for one of the labels `windows`, which are called `names`: labels it can no longer be go away as it is
+--- typed. Nil when another key is pressed.
+---@param names string[]
+---@param windows integer[]
+---@return integer? index
+local function read_name(names, windows)
+  local typed = ""
+  while true do
+    vim.cmd.redraw()
+    local ok, key = pcall(vim.fn.getcharstr)
+    if not ok then
+      return nil
+    end
+    typed = typed .. key:lower()
+    local left = false
+    for index, name in ipairs(names) do
+      if name == typed then
+        return index
+      elseif vim.startswith(name, typed) then
+        left = true
+      else
+        overlay.clear({ windows[index] })
+      end
+    end
+    if not left then
+      return nil
+    end
+  end
+end
+
+--- Show letters on the links that are on screen, and follow the one whose letters are typed. Any other key does nothing.
+---@param s PdfView.Session
+local function link_hints(s)
+  if s.page_text or terminal.printed() then
+    return follow_link(s) -- a printed page would have to be cut and printed anew around every label
+  end
+  local pages = vim.tbl_keys(session.pages_in_view(s))
+  table.sort(pages)
+  local gen = s.gen
+  for_pages_on_screen(s, mupdf.links, function(err, per_page)
+    if err or not per_page then
+      return notify("cannot read the links of the page: " .. tostring(err), vim.log.levels.WARN)
+    end
+    local win = window_for(s)
+    if not win or gen ~= s.gen or win ~= vim.api.nvim_get_current_win() then
+      return -- moved on meanwhile
+    end
+    local links, labels = {}, {}
+    for index, list in ipairs(per_page) do
+      local known = s.info and s.info.pages[pages[index]]
+      for _, link in ipairs(list) do
+        local rect = link.rect
+        if known and s.rotation ~= 0 then
+          -- `known` is measured turned, the link is not
+          local w, h = rotation.size(s.rotation, known.width, known.height)
+          rect = rotation.rect(s.rotation, w, h, rect)
+        end
+        local cells = session.cells_of(s, pages[index], rect)
+        if cells then
+          links[#links + 1] = link
+          labels[#labels + 1] = { row = cells.row, col = cells.col }
+        end
+      end
+    end
+    if #links == 0 then
+      return notify("there are no links on screen")
+    end
+    local names = overlay.names(#links)
+    for index, label in ipairs(labels) do
+      label.text = names[index]
+    end
+    local windows = overlay.show(win, labels)
+    local ok, chosen = pcall(read_name, names, windows)
+    overlay.clear(windows)
+    if ok and chosen and not s.closed then
+      follow(s, links[chosen])
+    end
+  end, pages)
+end
+
+-- a click that entered the viewer's window went down no longer ago than this when the mouse starts to drag, in ns
+local CLICK_AGE = 2e9
+local next_selection = 0
+
+--- Pass the key `lhs` on to Neovim, as if it was not mapped.
+---@param lhs? string
+local function pass_on(lhs)
+  if lhs then
+    vim.api.nvim_feedkeys(vim.keycode(lhs), "n", false)
+  end
+end
+
+--- The left mouse button went down: on a page, a drag from here selects its text. Anywhere else (another window, a
+--- status line to drag) the key does what it does without the mapping.
+---@param s PdfView.Session the focused viewer
+---@param lhs? string
+local function mouse_press(s, lhs)
+  local mouse = vim.fn.getmousepos()
+  local over = mouse.winid ~= 0 and session.sessions[vim.api.nvim_win_get_buf(mouse.winid)]
+  local at = over and not over.closed and not over.page_text and mouse_point(over, mouse)
+  s.press = nil
+  if not at then
+    s.press = { native = true }
+    return pass_on(lhs)
+  end
+  if mouse.winid ~= vim.api.nvim_get_current_win() then
+    vim.api.nvim_set_current_win(mouse.winid)
+  end
+  over.press = at
+end
+
+--- Select the text of the page from where the button went down to where the mouse is now.
+---@param s PdfView.Session
+---@param lhs? string
+local function mouse_drag(s, lhs)
+  local mouse = vim.fn.getmousepos()
+  local press = s.press
+  if not press then
+    -- the click that came into this window from another one, where the button is not mapped
+    local entered = s.entered_with
+    if not entered or uv.hrtime() - entered.time > CLICK_AGE then
+      return
+    end
+    local here = entered.mouse.winid ~= 0 and vim.api.nvim_win_is_valid(entered.mouse.winid)
+    here = here and vim.api.nvim_win_get_buf(entered.mouse.winid) == s.buf and not s.page_text
+    press = here and mouse_point(s, entered.mouse) or { native = true }
+    s.press = press
+  end
+  if press.native then
+    return pass_on(lhs)
+  end
+  if mouse.winid == 0 or vim.api.nvim_win_get_buf(mouse.winid) ~= s.buf or not session.pages_in_view(s)[press.page] then
+    return -- the selection stays as it is while the mouse is elsewhere
+  end
+  local at = mouse_point(s, mouse, press.page)
+  if not at or (not press.moved and at.row == press.row and at.col == press.col) then
+    return
+  end
+  press.moved = true
+  if s.select_job then
+    s.select_job:kill(15)
+  end
+  session.use_layout(s)
+  local job
+  job = mupdf.select(s.path, press.page, press.x, press.y, at.x, at.y, function(err, selection)
+    if s.closed or s.select_job ~= job then
+      return
+    end
+    s.select_job = nil
+    if err or not selection or vim.deep_equal(selection.rects, (s.selection or { rects = {} }).rects) then
+      return
+    end
+    next_selection = next_selection + 1
+    s.selection = #selection.rects > 0
+        and { id = next_selection, page = press.page, rects = selection.rects, text = selection.text }
+      or nil
+    show(s)
+  end)
+  s.select_job = job
+end
+
+--- The left mouse button was let go. Without a drag that was a click: it takes the selection away, and follows the link
+--- under the mouse.
+---@param s PdfView.Session
+---@param lhs? string
+local function mouse_release(s, lhs)
+  local press = s.press
+  s.press = nil
+  if not press then
+    return -- the click that came into this window from another one
+  elseif press.native then
+    return pass_on(lhs)
+  elseif press.moved then
+    return
+  end
+  if s.selection then
+    s.selection = nil
+    show(s)
+  end
+  local x0, y0 =
+    press.x, --[[@as number]]
+    press.y --[[@as number]]
+  -- the mouse is only known to be somewhere in its cell
+  local _, x, y = point_at(s, press.row, press.col, press.page)
+  local _, next_x, next_y = point_at(s, press.row + 1, press.col + 1, press.page)
+  local slack = math.max(math.abs(next_x - x), math.abs(next_y - y)) / 2
+  session.use_layout(s)
+  mupdf.links(s.path, press.page, function(err, links)
+    if err or not links or s.closed then
+      return
+    end
+    local best, best_distance
+    for _, link in ipairs(links) do
+      local rect = link.rect
+      local dx = math.max(rect[1] - x0, 0, x0 - rect[3])
+      local dy = math.max(rect[2] - y0, 0, y0 - rect[4])
+      local distance = math.max(dx, dy)
+      if distance <= slack and (not best or distance < best_distance) then
+        best, best_distance = link, distance
+      end
+    end
+    if best then
+      follow(s, best)
+    end
   end)
 end
 
@@ -1443,10 +1693,18 @@ local function with_page_text(s, use)
   end)
 end
 
---- Put the text of the page into the register the key was given (`"+y` for the clipboard), linewise.
+--- Put the text selected with the mouse into the register the key was given (`"+y` for the clipboard), or without one the
+--- text of the page, linewise. The selection goes, as Vim's does.
 ---@param s PdfView.Session
 local function yank_text(s)
   local register = vim.v.register
+  if s.selection then
+    local lines = vim.split(vim.trim(s.selection.text), "\r?\n")
+    vim.fn.setreg(register, lines, "v")
+    s.selection = nil
+    show(s)
+    return notify(('selection yanked into "%s'):format(register))
+  end
   with_page_text(s, function(lines, label)
     vim.fn.setreg(register, lines, "l")
     notify(('%s: %d lines yanked into "%s'):format(label, #lines, register))
@@ -1614,6 +1872,10 @@ local ACTION_ORDER = {
   "search_list",
   "outline",
   "follow_link",
+  "link_hints",
+  "mouse_press",
+  "mouse_drag",
+  "mouse_release",
   "yank_text",
   "show_text",
   "jump_back",
@@ -1850,7 +2112,7 @@ ACTIONS.search_prev = {
 }
 
 ACTIONS.search_clear = {
-  desc = "remove the search highlights",
+  desc = "remove the selection, or the search highlights",
   run = clear_search,
 }
 
@@ -1869,8 +2131,28 @@ ACTIONS.follow_link = {
   run = follow_link,
 }
 
+ACTIONS.link_hints = {
+  desc = "show letters on the links, and follow the one typed",
+  run = link_hints,
+}
+
+ACTIONS.mouse_press = {
+  desc = "click a link to follow it",
+  run = mouse_press,
+}
+
+ACTIONS.mouse_drag = {
+  desc = "select text, for y to yank",
+  run = mouse_drag,
+}
+
+ACTIONS.mouse_release = {
+  desc = "end of a click or a selection",
+  run = mouse_release,
+}
+
 ACTIONS.yank_text = {
-  desc = "yank the page's text (\"+y: to the clipboard)",
+  desc = "yank the selection, or the page's text (\"+y: to the clipboard)",
   run = yank_text,
 }
 

@@ -186,6 +186,7 @@ local function on_file_changed(s)
     return
   end
   s.synced = nil -- a forward search into the old build may highlight other text in this one
+  s.selection = nil
   show(s, nil, { retries = RELOAD_RETRIES, keep = true })
   rescan(s)
 end
@@ -413,6 +414,7 @@ function M.attach(buf)
     desc = "Hide the cursor over the PDF page",
     callback = function()
       mark_entered(s)
+      s.entered_with = { mouse = vim.fn.getmousepos(), time = uv.hrtime() }
       cursor.hide(buf)
     end,
   })
