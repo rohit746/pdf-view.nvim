@@ -179,6 +179,7 @@ take a count.
 | `gM`                         | pick a mark to remove                                                          |
 | double-click                 | open the TeX source at the line the point was typeset from; see [SyncTeX](#synctex) |
 | `d`                          | show facing pages side by side, or one page at a time; see [Facing pages](#facing-pages) |
+| `o`                          | show the pages as small pictures and pick one; see [Overview](#overview)        |
 | `i`                          | recolour the pages (dark mode), or stop; see [Dark mode](#dark-mode)            |
 | `r`                          | re-render the current page                                                      |
 | `q`                          | close the viewer (never quits Neovim)                                           |
@@ -322,6 +323,14 @@ and `"cover"` shows page 1 alone and then 2 and 3, 4 and 5, as a book with a cov
 `spread` is `"off"`. The two pages are fitted, zoomed and scrolled as one: `w` makes the pair as wide as the window, and
 `j`/`k` turn two pages at a time, with a grey line between the pages. The winbar shows `3-4 / 20`. Search, links (`f`), the page text (`y`, `t`) and
 SyncTeX cover both pages. E-books are laid out to the window, so they show one page at a time.
+
+### Overview
+
+`o` shows the pages as small pictures, a windowful at a time, with the page you are on selected. `h` `j` `k` `l` and the
+wheel move the selection, `<PageDown>` and `<PageUp>` go on by a windowful, and `gg`, `G` and `12G` go where they always
+do. `<CR>` or a click goes to a page, as a jump, so `<C-o>` comes back; `o`, `q` or `<Esc>` leaves without moving. Any
+other key leaves the overview and does what it does on the page. It needs Kitty graphics: where pages are printed
+(iTerm2, VS Code, sixel) it says so.
 
 ### Dark mode
 
@@ -474,6 +483,8 @@ require("pdf-view").setup({
     mark_delete = { "gM" },
     inverse_search = { "<2-LeftMouse>" }, -- SyncTeX: to the source of the point under the mouse
     spread = { "d" },
+    overview = { "o" },
+    open_page = { "<CR>" },                  -- in the overview
     recolor = { "i" },
     reload = { "r" },
     close = { "q" },
@@ -730,10 +741,10 @@ lua/pdf-view/
                   and its match picker, outline, links (to pages, other PDFs, addresses), page text, jumps and marks,
                   SyncTeX forward and inverse search, facing pages, recolouring; the buffer and wheel mappings
   cursor.lua      hiding the cursor while a viewer is focused
-  overlay.lua     the letters over links
+  overlay.lua     the letters over links and the page numbers of the overview
   help.lua        the window that lists the keys
   sections.lua    which section of the outline is on screen, and which is next (pure)
-  layout.lua      fitting a page into whole terminal cells; zoomed viewports (pure)
+  layout.lua      fitting a page into whole terminal cells; zoomed viewports; the grid of the overview (pure)
   rotation.lua    turning pages a quarter turn: sizes, points, rectangles and destinations on the turned page (pure)
   search.lua      search results: parsing, stepping, highlight strings (pure)
   positions.lua   reading positions and named marks, kept in stdpath("state")/pdf-view/positions.json

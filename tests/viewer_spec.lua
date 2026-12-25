@@ -6893,3 +6893,193 @@ describe("viewer rotation", function()
     eq({ 400 + 400 + 8, 600 }, { s.geom.w, s.geom.h })
   end)
 end)
+
+describe("viewer overview", function()
+  setup()
+  local layout = require("pdf-view.layout")
+
+  --- A document whose page `n` has the red channel n * 5. The pages are wide, so that several rows of them fit into
+  --- the 24 lines of a headless Neovim: 0.11 writes past the end of its screen when 'lines' grows without a UI.
+  local function shaded(name, count)
+    local list = {}
+    for index = 1, count do
+      list[index] = { w = 612, h = 306, label = "", color = { index * 5 / 255, 0, 0 } }
+    end
+    return make(name, list)
+  end
+
+  local function numbers()
+    local texts, selected = {}, nil
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(win).relative ~= "" then
+        local text = vim.trim(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, 1, false)[1])
+        texts[#texts + 1] = tonumber(text)
+        if vim.wo[win].winhighlight:find("PdfViewHint", 1, true) then
+          selected = tonumber(text)
+        end
+      end
+    end
+    table.sort(texts)
+    return texts, selected
+  end
+
+  local function open_overview(name, count)
+    reset()
+    local s = open(shaded(name, count))
+    idle(s)
+    press("o")
+    wait_for(function()
+      return s.overview and s.overview.grid and s.job == nil
+    end, "the overview")
+    return s, s.overview.grid
+  end
+
+  local function close(s)
+    reset()
+    eq(true, s.closed)
+  end
+
+  it("puts each number on the screen row below its page, also when the window moves", function()
+    local s, grid = open_overview("overview-labels", 12)
+    local win = vim.api.nvim_get_current_win()
+    vim.cmd("topleft 5new")
+    local above = vim.api.nvim_get_current_win()
+    vim.cmd("botright 3new")
+    vim.api.nvim_set_current_win(win)
+    wait_for(function()
+      return s.job == nil and s.overview.grid ~= grid
+    end, "the overview in the smaller window")
+    grid = s.overview.grid
+
+    local function in_place()
+      vim.cmd.redraw()
+      local origin = vim.fn.screenpos(win, 1, 1)
+      for index, window in ipairs(s.overview.windows) do
+        local row, col = layout.slot(grid, grid.first + index - 1)
+        local expected = { origin.row + row + grid.slot_rows - 1, origin.col + col + 1 }
+        if not vim.deep_equal(expected, vim.fn.win_screenpos(window)) then
+          return false
+        end
+      end
+      return true
+    end
+    truthy(in_place())
+
+    local height, top = vim.api.nvim_win_get_height(win), vim.fn.win_screenpos(win)[1]
+    vim.api.nvim_win_set_height(above, 3)
+    vim.api.nvim_win_set_height(win, height)
+    eq(top - 2, vim.fn.win_screenpos(win)[1])
+    truthy(not in_place())
+    vim.api.nvim_exec_autocmds("WinResized", {}) -- a headless instance has no screen redraw to fire this
+    wait_for(in_place, "the numbers to follow their window")
+    vim.cmd.only()
+    close(s)
+  end)
+
+  it("draws the pages as small pictures with their numbers, and goes to the one selected", function()
+    local s, grid = open_overview("overview", 30)
+    truthy(grid.columns >= 3 and grid.lines >= 2, vim.inspect(grid))
+    local per_window = grid.columns * grid.lines
+    eq({ vim.fn.range(1, per_window), 1 }, { numbers() })
+    truthy(vim.wo.winbar:find("overview   1 / 30", 1, true), vim.wo.winbar)
+    local png = transmitted()[#transmitted()]
+    eq({ grid.cols * 10, grid.rows * 20 }, { fixture.png_size(png) }, "one pixel per screen pixel")
+    local points = {}
+    for page = 1, per_window do
+      local row, col = layout.slot(grid, page)
+      points[page] = {
+        math.floor((col - grid.pad_left + grid.slot_cols / 2) * 10),
+        math.floor((row - grid.pad_top + grid.slot_rows / 2) * 20),
+      }
+    end
+    for page, pixel in ipairs(fixture.pixels(png, points)) do
+      harness.near(page * 5, pixel[1], 1, "page " .. page)
+    end
+
+    writes = {}
+    press("jl")
+    eq(grid.columns + 2, s.overview.selected)
+    eq(grid.columns + 2, select(2, numbers()))
+    press("k")
+    press("h")
+    eq({}, transmitted(), "moving the selection draws nothing again")
+    eq(1, s.page, "the viewer is still where it was")
+    press("2l")
+    press(vim.keycode("<CR>"))
+    on_page(s, 3)
+    eq({}, (numbers()))
+    eq(nil, s.overview)
+    press(vim.keycode("<C-o>"))
+    on_page(s, 1)
+    close(s)
+  end)
+
+  it("moves on by windowfuls, and comes back to the page without a choice", function()
+    local s, grid = open_overview("overview-far", 40)
+    local per_window = grid.columns * grid.lines
+    press(vim.keycode("<PageDown>"))
+    wait_for(function()
+      return s.job == nil and s.overview.grid.first == per_window + 1
+    end, "the next windowful")
+    eq({ vim.fn.range(per_window + 1, math.min(40, 2 * per_window)), per_window + 1 }, { numbers() })
+    press("G")
+    wait_for(function()
+      return s.job == nil and s.overview.grid.last == 40
+    end, "the last pages")
+    eq(40, select(2, numbers()))
+    press("l")
+    eq(40, s.overview.selected)
+    press(vim.keycode("<Esc>"))
+    settle(s)
+    eq({ 1, nil }, { s.page, s.overview })
+    eq({}, (numbers()))
+    eq(false, s.closed)
+    truthy(s.grid_key:find("x", 1, true))
+    close(s)
+  end)
+
+  it("goes to the page that is clicked, and gives way to any other action", function()
+    local s, grid = open_overview("overview-click", 12)
+    local win = vim.api.nvim_get_current_win()
+    local row, col = layout.slot(grid, 5)
+    with_stub(vim.fn, "getmousepos", function()
+      return { winid = win, winrow = row + 4, wincol = col + 6 }
+    end, function()
+      press(vim.keycode("<LeftMouse><LeftRelease>"))
+    end)
+    on_page(s, 5)
+    press("o")
+    wait_for(function()
+      return s.overview and s.overview.grid
+    end, "the overview")
+    eq(5, select(2, numbers()))
+    press("w")
+    settle(s)
+    eq({ "width", nil }, { s.mode, s.overview })
+    eq({}, (numbers()))
+    press("o")
+    wait_for(function()
+      return s.overview and s.overview.grid
+    end, "the overview")
+    pdf_view.goto_page(5) -- the page it was on
+    settle(s)
+    eq(nil, s.overview)
+    truthy(s.fit.view_h, "the page is on screen again")
+    close(s)
+  end)
+
+  it("takes the numbers away with the viewer's window", function()
+    local s = open_overview("overview-hidden", 12)
+    vim.cmd.enew()
+    wait_for(function()
+      return s.overview == nil
+    end, "the overview to close")
+    eq({}, (numbers()))
+    vim.cmd.buffer(s.buf)
+    wait_for(function()
+      return s.images[s.ids[s.slot]] ~= nil and s.job == nil
+    end, "the page")
+    eq(1, s.page)
+    close(s)
+  end)
+end)

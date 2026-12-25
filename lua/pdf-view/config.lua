@@ -53,6 +53,8 @@ local M = {}
 ---@field inverse_search string[] go to the line of the TeX source that the point under the mouse was typeset from
 --- (SyncTeX)
 ---@field spread string[] show facing pages side by side, or one page at a time (`spread`, or "on" when that is "off")
+---@field overview string[] show the pages as small pictures to pick one of, or go back to the page
+---@field open_page string[] in the overview: go to the page selected
 ---@field recolor string[] switch the recolouring of the pages on and off (`recolor`, or "invert" when that is "off")
 ---@field reload string[] re-render the current page
 ---@field close string[] close the viewer buffer
@@ -182,6 +184,8 @@ local defaults = {
     mark_delete = { "gM" },
     inverse_search = { "<2-LeftMouse>" },
     spread = { "d" },
+    overview = { "o" },
+    open_page = { "<CR>" },
     recolor = { "i" },
     reload = { "r" },
     close = { "q" },

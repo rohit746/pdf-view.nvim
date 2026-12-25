@@ -3,6 +3,7 @@
 local M = {}
 
 vim.api.nvim_set_hl(0, "PdfViewHint", { link = "IncSearch", default = true })
+vim.api.nvim_set_hl(0, "PdfViewNumber", { link = "NormalFloat", default = true })
 
 ---@class PdfView.Label
 ---@field row integer 0-based, in the window's text area
@@ -10,21 +11,31 @@ vim.api.nvim_set_hl(0, "PdfViewHint", { link = "IncSearch", default = true })
 ---@field text string
 ---@field hl? string highlight group, `PdfViewHint` by default
 
---- Show `labels` over the window `win`.
+--- Where `label` goes, in screen cells and not relative to `win`: Neovim 0.11 leaves such a window behind when `win`
+--- moves.
+---@param win integer
+---@param label PdfView.Label
+---@return { relative: "editor", row: integer, col: integer }
+local function position(win, label)
+  local origin = vim.fn.screenpos(win, 1, 1) -- knows about borders and the winbar
+  return {
+    relative = "editor",
+    row = math.max(origin.row, 1) - 1 + label.row,
+    col = math.max(origin.col, 1) - 1 + label.col,
+  }
+end
+
+--- Show `labels` over the window `win`. `move()` has to be called when that window moves.
 ---@param win integer
 ---@param labels PdfView.Label[]
 ---@return integer[] windows one per label, for `clear()`
 function M.show(win, labels)
-  local origin = vim.fn.screenpos(win, 1, 1) -- knows about borders and the winbar
   local windows = {}
   for index, label in ipairs(labels) do
     local buf = vim.api.nvim_create_buf(false, true)
     vim.bo[buf].bufhidden = "wipe"
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, { label.text })
-    windows[index] = vim.api.nvim_open_win(buf, false, {
-      relative = "editor",
-      row = math.max(origin.row, 1) - 1 + label.row,
-      col = math.max(origin.col, 1) - 1 + label.col,
+    local options = vim.tbl_extend("error", position(win, label), {
       width = math.max(1, vim.fn.strdisplaywidth(label.text)),
       height = 1,
       style = "minimal",
@@ -33,9 +44,25 @@ function M.show(win, labels)
       noautocmd = true,
       zindex = 60,
     })
+    windows[index] = vim.api.nvim_open_win(buf, false, options)
     M.highlight(windows[index], label.hl or "PdfViewHint")
   end
   return windows
+end
+
+--- Move the `windows` that `show()` opened for `labels` to where `win` is now.
+---@param win integer
+---@param windows integer[]
+---@param labels PdfView.Label[]
+function M.move(win, windows, labels)
+  for index, window in ipairs(windows) do
+    if vim.api.nvim_win_is_valid(window) then
+      local at, now = position(win, labels[index]), vim.api.nvim_win_get_config(window)
+      if at.row ~= now.row or at.col ~= now.col then
+        vim.api.nvim_win_set_config(window, at)
+      end
+    end
+  end
 end
 
 --- Draw the label in `window` in the highlight group `hl`.
@@ -51,7 +78,7 @@ end
 function M.clear(windows)
   for _, window in ipairs(windows or {}) do
     if vim.api.nvim_win_is_valid(window) then
-      vim.api.nvim_win_close(window, true)
+      pcall(vim.api.nvim_win_close, window, true) -- E11 while the command-line window is open
     end
   end
 end
