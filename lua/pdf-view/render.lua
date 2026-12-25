@@ -1,6 +1,8 @@
 --- Showing a page: ask mutool for its size, render the page (or the part of it that is on screen), hand the PNG
 --- to the terminal and redraw the placeholder cells, then render the pages next to it ahead of time. Always
---- latest-wins: every request bumps `session.gen`, and results from older generations are dropped.
+--- latest-wins: every request bumps `session.gen`, and results from older generations are dropped, except that a
+--- render which was overtaken is still shown on the way to the latest one (`present_late`): with a key held down,
+--- every render is overtaken, and the page would stand still until the key is let go.
 local config = require("pdf-view.config")
 local kitty = require("pdf-view.kitty")
 local layout = require("pdf-view.layout")
@@ -32,6 +34,10 @@ local display_message = session.display_message
 
 local RELOAD_RETRY_DELAY = 300
 local RESIZE_DELAY = 60
+
+--- Milliseconds after which a page that is not on screen yet is said to be rendering, in the winbar.
+M.slow_after = 300
+
 local png_counter = 0
 local image_counter = 0
 
@@ -68,6 +74,13 @@ local function temp_dir()
   return vim.fs.dirname(vim.fn.tempname())
 end
 
+--- Whether the file `path` of the render cache holds bare pixels rather than a PNG (see `terminal.raw()`).
+---@param path string
+---@return boolean
+local function is_raw(path)
+  return path:sub(-4) == ".rgb"
+end
+
 ---@param s PdfView.Session
 ---@param win integer
 ---@param png string
@@ -84,7 +97,8 @@ local function present(s, win, png, info, fit, rows)
   if held then
     kitty.send(kitty.unplace(id)) -- the terminal still has the page: only its placement is made again
   elseif not terminal.printed() then -- an iTerm2 or sixel image is sent as it is printed (see `positioned`)
-    local sent, commands = pcall(kitty.transmit, id, png, terminal.transmission())
+    local size = is_raw(png) and { fit.width, fit.height } or nil
+    local sent, commands = pcall(kitty.transmit, id, png, terminal.transmission(), size)
     if not sent then
       return display_message(s, win, "pdf-view: " .. tostring(commands))
     end
@@ -144,6 +158,8 @@ local function present(s, win, png, info, fit, rows)
     })
   end
 
+  s.frames = (s.frames or 0) + 1
+  s.slow = nil
   s.slot, s.page, s.count, s.target = slot, info.page, info.count, nil
   s.target_layout = nil
   s.last, s.parts = info.last or info.page, info.parts
@@ -156,6 +172,53 @@ local function present(s, win, png, info, fit, rows)
   update_winbar(s, win)
   session.announce_page(s)
   pcall(vim.api.nvim_win_set_cursor, win, { 1, 0 })
+end
+
+-- where the viewer is, or is going: what `present` sets to the page it shows
+local PLACE = { "page", "count", "target", "target_layout", "last", "parts", "laid_out", "geom", "cx", "cy" }
+
+--- `present()` for a render that a newer request has overtaken: the picture and the winbar show it, but the viewer
+--- stays where the newer request has moved it to.
+---@param s PdfView.Session
+---@param win integer
+---@param png string
+---@param info PdfView.PageInfo
+---@param fit PdfView.Fit|PdfView.Viewport
+---@param rows integer
+local function present_late(s, win, png, info, fit, rows)
+  local place = {}
+  for _, name in ipairs(PLACE) do
+    place[name] = s[name]
+  end
+  present(s, win, png, info, fit, rows)
+  for _, name in ipairs(PLACE) do
+    s[name] = place[name]
+  end
+end
+
+--- Say in the winbar that the page is rendering, once nothing new has been on screen for `M.slow_after` ms while
+--- something is asked for.
+---@param s PdfView.Session
+local function note_slow(s)
+  if s.slow_pending or s.slow then
+    return
+  end
+  s.slow_pending = true
+  local frames = s.frames
+  vim.defer_fn(function()
+    s.slow_pending = nil
+    if s.closed or not s.job then
+      return
+    end
+    if s.frames ~= frames then
+      return note_slow(s)
+    end
+    local win = window_for(s)
+    if win then
+      s.slow = true
+      update_winbar(s, win)
+    end
+  end, M.slow_after)
 end
 
 --- The highlights drawn onto page `page` of `s`: its search matches, and where a forward search landed.
@@ -352,26 +415,39 @@ local function sheet_of(s, stamp, first, last, content, track, cb)
   step(first)
 end
 
+--- The render cache key of an image: pages as PNGs and as bare pixels are kept apart.
+---@param key string
+---@return string
+local function cache_name(key)
+  return terminal.raw() and key .. ":raw" or key
+end
+
 ---@class PdfView.Rendering
 ---@field waiters fun(err?: string, png?: string)[] called when the render is done
 ---@field job? PdfView.Job the request to mutool, set once it is made
----@field leave fun(waiter: fun(err?: string, png?: string)) stop waiting with `waiter`: once nothing waits, the render
---- is stopped (see `mupdf`: one the worker is busy with is given the rest of `mupdf.kill_after` to finish)
+---@field late? fun(err?: string, png?: string) called instead when the render is done and nothing waits for it any more
+---@field leave fun(waiter: fun(err?: string, png?: string), late?: boolean) stop waiting with `waiter`: once nothing
+--- waits, the render is stopped (see `mupdf`: one the worker is busy with is given the rest of `mupdf.kill_after` to
+--- finish). With `late`, `waiter` is still told when it does finish
 
 --- Render into the render cache under `key`, calling `done` and whoever waits on `s.rendering[key]` when it is done.
 ---@param s PdfView.Session
 ---@param key string
 ---@param render fun(out: string, cb: fun(err?: string)): PdfView.Job
 ---@param done fun(err?: string, png?: string)
+---@param late? boolean call `done` as well when the render finishes although it was let go of
 ---@return PdfView.Job
-local function start_render(s, key, render, done)
+local function start_render(s, key, render, done, late)
   png_counter = png_counter + 1
-  local out = ("%s/pdf-view-%d-%d.png"):format(temp_dir(), s.buf, png_counter)
+  local out = ("%s/pdf-view-%d-%d.%s"):format(temp_dir(), s.buf, png_counter, terminal.raw() and "rgb" or "png")
   ---@type PdfView.Rendering
   local entry
   entry = {
     waiters = { done },
-    leave = function(waiter)
+    leave = function(waiter, tell_late)
+      if tell_late then
+        entry.late = waiter
+      end
       for index, other in ipairs(entry.waiters) do
         if other == waiter then
           table.remove(entry.waiters, index)
@@ -404,12 +480,15 @@ local function start_render(s, key, render, done)
     for _, waiter in ipairs(entry.waiters) do
       waiter(err or (s.closed and "closed" or nil), out)
     end
+    if #entry.waiters == 0 and entry.late and not s.closed then
+      entry.late(err, out)
+    end
   end)
   return {
-    --- `done` is not called. A render the worker is busy with may still finish (see `mupdf`), and is then kept in
+    --- `done` is not called (unless `late`). A render the worker is busy with may still finish (see `mupdf`), and is then kept in
     --- the render cache. One that is stopped is no longer waited on.
     kill = function()
-      entry.leave(done)
+      entry.leave(done, late)
     end,
   }
 end
@@ -594,6 +673,7 @@ local function prefetch(s, stamp, cols, rows, cell)
         return step()
       end
       local _, key, render = plan(s, info, stamp, cols, rows, cell, s.cx, next_page.cy)
+      key = cache_name(key)
       local cached = s.cache[key]
       if s.rendering[key] then
         return step()
@@ -808,6 +888,11 @@ local function show(s, page, opts)
     if gen ~= s.gen then
       return
     end
+    s.shown_gen = gen -- a render that was overtaken does not replace what is said here
+    if s.slow then
+      s.slow = nil
+      update_winbar(s, win)
+    end
     local locked = mupdf.password_error(message)
     if locked then
       return unlock(s, win, locked, function()
@@ -905,7 +990,10 @@ local function show(s, page, opts)
       fit, cache_key, render = plan(s, info, stamp, cols, rows, cell, s.cx, cy or s.cy)
     end
 
+    cache_key = cache_name(cache_key)
+
     local function shown(png)
+      s.shown_gen = gen
       present(s, win, png, info, fit, rows)
       if s.page == info.page and not s.closed then
         prefetch(s, stamp, cols, rows, cell)
@@ -916,6 +1004,12 @@ local function show(s, page, opts)
     ---@param png? string
     local function rendered(render_err, png)
       if gen ~= s.gen then
+        -- overtaken: shown all the same when nothing newer is on screen, unless the window or the file changed
+        local current = key == s.requested_key and file_stamp == s.requested_stamp and not s.page_text
+        if png and not render_err and current and gen > (s.shown_gen or 0) then
+          s.shown_gen = gen
+          present_late(s, win, png, info, fit, rows)
+        end
         return
       end
       s.job = nil
@@ -937,13 +1031,14 @@ local function show(s, page, opts)
       pending.waiters[#pending.waiters + 1] = rendered
       s.job = {
         kill = function()
-          pending.leave(rendered)
+          pending.leave(rendered, true)
         end,
       }
-      return
+      return note_slow(s)
     end
 
-    s.job = start_render(s, cache_key, render, rendered)
+    s.job = start_render(s, cache_key, render, rendered, true)
+    note_slow(s)
   end
 
   -- a page's geometry only changes with the file, so mutool is asked for it once, and for where its content is
@@ -959,7 +1054,7 @@ local function show(s, page, opts)
     local from = s.target_layout or (laid_out and laid_out.size)
     if from and table.concat(from, "x") ~= reflow_key then
       s.job = mupdf.info(s.path, wanted, on_info, content, from, s.rotation)
-      return
+      return note_slow(s)
     end
   end
   local known = known_info(s, stamp, wanted)
@@ -967,6 +1062,7 @@ local function show(s, page, opts)
     return on_info(nil, known)
   end
   s.job = mupdf.info(s.path, wanted, on_info, content, nil, s.rotation)
+  note_slow(s)
 end
 
 --- Show the page again if the window changed size or the file changed on disk since it was last rendered.

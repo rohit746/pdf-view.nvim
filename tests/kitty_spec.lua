@@ -15,6 +15,11 @@ describe("kitty", function()
     local commands = kitty.transmit(42, "/tmp/page.png", "file")
     eq(1, #commands)
     eq(ESC .. "_Ga=t,f=100,i=42,q=2,t=f;" .. vim.base64.encode("/tmp/page.png") .. ESC .. "\\", commands[1])
+    -- bare pixels need their size
+    eq(
+      { ESC .. "_Ga=t,f=24,i=42,q=2,s=30,t=f,v=20;" .. vim.base64.encode("/tmp/page.rgb") .. ESC .. "\\" },
+      kitty.transmit(42, "/tmp/page.rgb", "file", { 30, 20 })
+    )
   end)
 
   it("uploads bytes in 4096-byte chunks with the direct medium", function()

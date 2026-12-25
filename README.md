@@ -373,6 +373,7 @@ require("pdf-view").setup({
   mutool = "mutool",       -- executable
   synctex = "synctex",     -- executable, for SyncTeX
   transmission = "auto",   -- "file": the terminal reads the PNG itself; "direct": send the bytes (SSH). auto = SSH-aware
+  raw_pixels = true,       -- hand pages to a local kitty or Ghostty uncompressed: faster, with bigger temporary files
   tmux_passthrough = true, -- run `tmux set -p allow-passthrough on` for this pane
   placement = "auto",      -- "placeholders"; "positioned": at the window's position. auto = positioned in zellij,
                            -- WezTerm and Konsole
@@ -573,7 +574,7 @@ too; on Neovim 0.11 set `protocol = "sixel"`.
 
 A sixel image is printed into the cells like an [iTerm2 image](#iterm2-and-vs-code), and kept in step with the screen
 the same way. It is drawn pixel for pixel, so mutool cuts every part of the page out at its size on screen, and the
-plugin encodes it once, in Lua, with a fixed palette of greys and colours (no other program is needed). So:
+plugin encodes it once, in Lua (in a thread), with a fixed palette of greys and colours (no other program is needed). So:
 
 - The terminal's cell size has to be right: it is read from the terminal (`TIOCGWINSZ`). Where it is not reported
   (`:checkhealth pdf-view` says so), set `cell_size = { width, height }` in pixels.
@@ -638,8 +639,11 @@ Set `placement = "placeholders"` once your zellij supports Unicode placeholders
    parse the document again; it is restarted when the file changes on disk, and stopped once the viewer has been in
    no window for 30 seconds (the pages it drew stay in the render cache).
 2. The page is fitted to the window in whole terminal cells and rendered by the worker to a PNG of exactly
-   `cols × cell_width` by `rows × cell_height` pixels, so the terminal maps pixels to cells one to one.
-3. The PNG is uploaded to the terminal (`a=t`) and a virtual placement is created (`a=p,U=1`).
+   `cols × cell_width` by `rows × cell_height` pixels, so the terminal maps pixels to cells one to one. For kitty and
+   Ghostty on the same machine it is a file of bare pixels instead: compressing a PNG takes several times as long as
+   drawing the page. Such a file takes 3 bytes per pixel, about 17 MB for a full window on a high-density display, and
+   each viewer keeps at most 192 MB of them. `raw_pixels = false` goes back to PNGs.
+3. The image is uploaded to the terminal (`a=t`) and a virtual placement is created (`a=p,U=1`).
 4. The buffer is filled with `U+10EEEE` placeholder cells whose foreground colour is the image id; the terminal paints
    the image over them.
 
@@ -654,6 +658,9 @@ that is ever drawn and uploaded, however deep the zoom, and scrolling costs the 
 
 Search runs `mutool run` over the whole document once per query and keeps the match rectangles; the worker draws the
 highlights onto the pages that have matches. The outline is read the same way and cached until the file changes.
+
+When keys come faster than pages can be drawn (a held `j`), the page being drawn is finished and shown, and the next
+one drawn is the latest asked for. A page that takes longer than 0.3 s says `rendering…` in the winbar.
 
 Once a page is on screen, the next and the previous page are rendered in the background, so turning to them shows
 them at once. Rendered pages and scroll positions are cached. Each viewer has four image ids, and a new page goes to

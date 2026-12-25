@@ -9,12 +9,22 @@ All notable changes to this project are documented here. The format follows
 
 - `gm` lists your marks by letter, page and view settings and jumps to the one you choose. `gM` lets you pick a mark
   to remove. The actions are `mark_list` and `mark_delete`.
+- The winbar says `rendering…` when a page takes longer than 0.3 s to appear.
 - Marks `a` to `z` survive restarts alongside the reading positions of the last 100 documents. Each split keeps its
   own marks, and the last change to each letter is saved for next time. Set `remember_position = false` to keep
   positions and marks in memory only.
 
+### Changed
+
+- Scrolling and zooming are several times faster in kitty and Ghostty on the same machine: pages reach the terminal as
+  bare pixels instead of PNGs, whose compression took most of the time. A viewer's rendered pages take up to 192 MB of
+  temporary files this way; `raw_pixels = false` goes back to PNGs.
+- Sixel images are encoded in a thread, so a page no longer holds up Neovim while it is encoded.
+
 ### Fixed
 
+- Holding a key down (`j` on a zoomed or width-fitted page, `<PageDown>`) froze the page until the key was let go
+  whenever a page took longer to draw than the key took to repeat. The pages drawn on the way are shown now.
 - `<C-o>` and `<C-i>` can move between different views of the same page. Marks, jumps and reading positions also
   restore a continuous view that crosses a page boundary.
 - In e-books, marks and jumps follow the start of the saved page's text when a change of layout moves it to a

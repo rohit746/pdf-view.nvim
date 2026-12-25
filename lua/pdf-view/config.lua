@@ -63,6 +63,8 @@ local M = {}
 ---@field mutool string mutool executable
 ---@field synctex string `synctex` executable, for going between a TeX source and its PDF (SyncTeX)
 ---@field transmission "auto"|"file"|"direct" how images reach the terminal ("auto" is "direct" over SSH)
+---@field raw_pixels boolean hand pages to a local kitty or Ghostty as bare pixels instead of PNGs, which is several
+--- times faster, but writes bigger temporary files (3 bytes per pixel)
 ---@field tmux_passthrough boolean let the plugin run `tmux set -p allow-passthrough on` for its pane
 ---@field placement "auto"|"placeholders"|"positioned" how the page is put on screen: as Unicode placeholder text,
 --- or at the screen position of its window (for zellij, which has no placeholders). "auto" is "positioned" in zellij
@@ -101,6 +103,7 @@ local defaults = {
   mutool = "mutool",
   synctex = "synctex",
   transmission = "auto",
+  raw_pixels = true,
   tmux_passthrough = true,
   placement = "auto",
   protocol = "auto",
@@ -234,6 +237,7 @@ local function validate(opts)
     "winbar",
     "hide_cursor",
     "remember_position",
+    "raw_pixels",
     "tmux_passthrough",
     "force",
     "continuous",

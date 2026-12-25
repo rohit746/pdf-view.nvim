@@ -734,6 +734,18 @@ function M.transmission()
   return "file"
 end
 
+--- Whether pages are handed over as files of bare pixels rather than PNGs: neither side spends time on compression
+--- then. Only by path, as the bytes are many times those of a PNG, and only to the terminals known to take
+--- them (kitty and Ghostty).
+---@return boolean
+function M.raw()
+  if not config.options.raw_pixels or M.transmission() ~= "file" or M.placement() ~= "placeholders" then
+    return false
+  end
+  local name = M.detect().name
+  return name == "kitty" or name == "ghostty"
+end
+
 -- image id of the probe, above the ids of pages (see `allocate_ids()` in session.lua)
 local PROBE_ID = 0xFFFFFE
 -- a terminal that has not answered by then is not going to (a multiplexer may not pass the reply on)

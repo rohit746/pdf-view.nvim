@@ -306,6 +306,7 @@ function M.attach(buf)
     rendering = {},
     cache = {},
     cache_order = {},
+    cache_sizes = {},
     own_view = own_view or nil,
     entered = 0,
     closed = false,
