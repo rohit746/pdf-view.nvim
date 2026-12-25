@@ -53,6 +53,9 @@ local function cancel_search(s)
     s.search_job:kill(15)
   end
   s.search_job, s.search_again = nil, nil
+  if s.search and s.search.partial then
+    s.search.partial, s.search.truncated = nil, true -- what it found until now stays, and is not all there is
+  end
   if s.searching then
     s.searching = nil
     refresh_winbar(s)
@@ -65,9 +68,11 @@ end
 ---@param needle string
 ---@param done fun(err?: string, matches?: PdfView.Match[], truncated?: boolean)
 ---@param waited? boolean the user is waiting for it, so the winbar says "searching…" until it finishes
-local function start_search(s, needle, done, waited)
+---@param opts? PdfView.SearchOptions `on_matches` too is only called while the search is the session's own
+local function start_search(s, needle, done, waited, opts)
   cancel_search(s)
   session.use_layout(s)
+  s.search_layout = table.concat(s.reflow or {}, "x")
   local job
   job = mupdf.search(s.path, needle, config.options.search_limit, function(...)
     if s.search_job ~= job then
@@ -79,10 +84,18 @@ local function start_search(s, needle, done, waited)
       refresh_winbar(s)
     end
     done(...)
-  end)
+  end, {
+    from = opts and opts.from,
+    dir = opts and opts.dir,
+    on_matches = opts and opts.on_matches and function(matches)
+      if s.search_job == job then
+        opts.on_matches(matches)
+      end
+    end or nil,
+  })
   s.search_job = job
   s.search_again = function()
-    start_search(s, needle, done, waited)
+    start_search(s, needle, done, waited, opts)
   end
   if waited then
     s.searching = needle
@@ -112,7 +125,12 @@ local function rescan(s)
       return -- the next change of the file tries again
     end
     local fresh = search.new(old.needle, matches, truncated, old.dir)
-    fresh.current = search.start(fresh, s.page, old.dir)
+    fresh.layout = s.search_layout
+    if fresh.layout ~= old.layout and #matches == #old.matches then
+      fresh.current = old.current -- the same text on other pages
+    else
+      fresh.current = search.start(fresh, s.page, old.dir)
+    end
     s.search = fresh
     show(s)
   end)
@@ -458,8 +476,26 @@ end
 ---@param match PdfView.Match
 ---@return boolean
 local function match_visible(s, match)
-  local win = s.target == nil and session.on_screen(s, match.page) and s.geom and window_for(s)
+  local win = session.pages_in_view(s)[match.page] and s.geom and window_for(s)
   if not win then
+    return false
+  end
+  local strip = s.fit and s.fit.parts
+  if strip then -- a continuous view: the pages one below the other, each in its part of the image
+    for _, part in ipairs(strip) do
+      if part.page == match.page then
+        for _, unturned in ipairs(match.rects) do
+          local rect = rotation.rect(s.rotation, match.width, match.height, unturned)
+          local x0, y0 = part.dx + rect[1] * part.scale_x, part.dy + rect[2] * part.scale_y
+          local x1, y1 = part.dx + rect[3] * part.scale_x, part.dy + rect[4] * part.scale_y
+          local clip = part.clip
+          if x0 < clip[1] or y0 < clip[2] or x1 > clip[3] or y1 > clip[4] then
+            return false
+          end
+        end
+        return true
+      end
+    end
     return false
   end
   local cols, rows = text_area(win)
@@ -467,9 +503,7 @@ local function match_visible(s, match)
   if not uses_viewport(s) then
     return true -- the whole page is on screen
   end
-  local free = session.continuous(s) and s.scrolled
-  local view =
-    layout.viewport(s.geom.w, s.geom.h, cols, rows, cell.w, cell.h, s.zoom, s.cx, s.cy, s.mode, s.geom.box, free)
+  local view = layout.viewport(s.geom.w, s.geom.h, cols, rows, cell.w, cell.h, s.zoom, s.cx, s.cy, s.mode, s.geom.box)
   local ox, oy = 0, 0 -- where the page lies on a sheet of facing pages
   for _, part in ipairs(s.parts or {}) do
     if part.page == match.page then
@@ -496,42 +530,110 @@ local function goto_match(s, index)
   local match = s.search.matches[index]
   record_jump(s)
   s.search.current = index
-  if not match_visible(s, match) then
-    s.cx, s.cy = session.sheet_point(s, match.page, rotation.fraction(s.rotation, match.cx, match.cy))
-    s.scrolled = nil
+  if match_visible(s, match) then
+    return show(s) -- where it is, with the match marked
   end
+  s.cx, s.cy = session.sheet_point(s, match.page, rotation.fraction(s.rotation, match.cx, match.cy))
+  s.scrolled = nil
   s.target = match.page
   show(s, match.page)
 end
 
---- Search the whole document for `needle` and jump to the first match from the current page.
+--- How far down the page a search starts, as a fraction of its height: at the top of the window going forward, at its
+--- bottom going backward. Nil for the whole page: when it is on screen whole, turned, or one of two facing pages, where
+--- the reading order does not follow the height.
+---@param s PdfView.Session
+---@param dir 1|-1
+---@return number?
+local function search_edge(s, dir)
+  local win = not s.target and s.geom and not s.parts and s.rotation == 0 and uses_viewport(s) and window_for(s)
+  if not win then
+    return nil
+  end
+  local cols, rows = text_area(win)
+  local cell = terminal.cell_size()
+  local free = session.continuous(s) and s.scrolled
+  local view =
+    layout.viewport(s.geom.w, s.geom.h, cols, rows, cell.w, cell.h, s.zoom, s.cx, s.cy, s.mode, s.geom.box, free)
+  return (view.vy + (dir < 0 and view.view_h or 0)) / view.full_h
+end
+
+--- Search the whole document for `needle` and jump to the first match from what is on screen on. The search starts at
+--- the page on screen, and the jump is made as soon as that match is found, while the rest is still being searched.
 ---@param s PdfView.Session
 ---@param needle string
 ---@param dir 1|-1
 local function run_search(s, needle, dir)
-  start_search(s, needle, function(err, matches, truncated)
-    if s.closed then
-      return
-    end
-    if err then
-      return notify("search failed: " .. err, vim.log.levels.WARN)
-    end
-    if #matches == 0 then
-      notify(("no matches for `%s`"):format(needle), vim.log.levels.WARN)
-      if s.search then
-        s.search = nil
-        show(s) -- an earlier search's highlights should not outlive a failed one
-      end
-      return
-    end
+  local page, edge = s.target or s.page, search_edge(s, dir)
+  local shown ---@type PdfView.Search? what this search has put on screen
+
+  --- Take in the matches found so far, `partial` while there are more to come.
+  local function update(matches, truncated, partial)
     local found = search.new(needle, matches, truncated, dir)
-    s.search = found
-    found.current = search.start(found, s.target or s.page, dir)
-    goto_match(s, found.current)
-    if truncated then
-      notify(("stopped at the first %d matches"):format(#matches), vim.log.levels.WARN)
+    found.partial, found.layout = partial or nil, s.search_layout
+    local old = shown
+    if not old then
+      local first, wrapped = search.start(found, page, dir, edge)
+      if not first or (wrapped and partial) then
+        return -- a match nearer to where the search started may still come
+      end
+      s.search, shown = found, found
+      return goto_match(s, first)
     end
-  end, true)
+    -- the current match is the one it was, which `n` may have changed, wherever it is in the longer list
+    local current = old.matches[old.current]
+    for index, match in ipairs(matches) do
+      if match == current then
+        found.current = index
+        break
+      end
+    end
+    found.current = found.current or search.start(found, s.page, dir) -- another search: the file has changed
+    local redraw = false
+    for in_view in pairs(session.pages_in_view(s)) do
+      redraw = redraw or #(found.by_page[in_view] or {}) ~= #(old.by_page[in_view] or {})
+    end
+    found.id = redraw and found.id or old.id -- the same highlights: the pages rendered with them are kept
+    s.search, shown = found, found
+    if redraw then
+      show(s)
+    else
+      refresh_winbar(s)
+    end
+  end
+
+  start_search(
+    s,
+    needle,
+    function(err, matches, truncated)
+      if s.closed then
+        return
+      end
+      if err then
+        return notify("search failed: " .. err, vim.log.levels.WARN)
+      end
+      if #matches == 0 then
+        notify(("no matches for `%s`"):format(needle), vim.log.levels.WARN)
+        if s.search then
+          s.search = nil
+          show(s) -- an earlier search's highlights should not outlive a failed one
+        end
+        return
+      end
+      update(matches, truncated, false)
+      if truncated then
+        notify(("stopped at the first %d matches"):format(#matches), vim.log.levels.WARN)
+      end
+    end,
+    true,
+    {
+      from = page,
+      dir = dir,
+      on_matches = function(matches)
+        update(matches, false, true)
+      end,
+    }
+  )
 end
 
 --- Prompt for text and search for it. The text goes into the search history (`:history /`); an empty answer searches
@@ -564,18 +666,24 @@ local function step_match(s, reverse)
   end
   local sign = reverse and -found.dir or found.dir
   local index = found.current
-  if index and not session.on_screen(s, found.matches[index].page) then
+  if
+    index
+    and not (session.on_screen(s, found.matches[index].page) or session.pages_in_view(s)[found.matches[index].page])
+  then
     index = nil -- the user has moved on: continue from where they are, not from the old match
   end
   local wrapped, steps = false, action_count1()
   if not index then
-    index, wrapped = search.start(found, s.target or s.page, sign)
+    index, wrapped = search.start(found, s.target or s.page, sign, search_edge(s, sign))
     steps = steps - 1 -- landing on the first match from here is the first step
   end
   for _ = 1, index and steps or 0 do
     local w
     index, w = search.step(found, index --[[@as integer]], sign)
     wrapped = wrapped or w
+  end
+  if wrapped and found.partial then
+    return notify(("still searching for `%s`"):format(found.needle)) -- there may be more matches that way
   end
   if wrapped then
     vim.api.nvim_echo({

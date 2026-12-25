@@ -226,9 +226,10 @@ turned page. Only the view turns: the file is never changed.
 ### Search
 
 `/` prompts for text (through `vim.ui.input`, so you get the same prompt as the rest of your config), searches the whole
-document ignoring case, and jumps to the first match on or after the current page. Every match on the page is
-highlighted, the current one in a different colour, and the winbar shows `/needle 3/17` (`/needle searching…` while
-the search runs). `n` and `N` move between matches across pages, wrapping around the document; zoomed or width-fitted
+document ignoring case, and jumps to the first match from what is on screen on. The search starts at the page on screen
+and jumps as soon as it finds that match, without waiting for the rest of the document. Every match on the page is
+highlighted, the current one in a different colour, and the winbar shows `/needle 3/17` (`/needle searching…` until the
+first match, and `/needle 3/17…` while the search is still finding more). `n` and `N` move between matches across pages, wrapping around the document; zoomed or width-fitted
 views scroll to a match only if it is not already on screen, and `+` on a fitted page zooms in towards the current
 match. `?` searches backward, and `n` then keeps going backward. `<Esc>` removes the highlights. The search runs again
 by itself when the file changes.
@@ -656,8 +657,10 @@ to its size on screen, encoded and printed there; see [Sixel](#sixel).
 When zoomed, step 2 renders only the rectangle of the enlarged page that is on screen, so a window-sized PNG is all
 that is ever drawn and uploaded, however deep the zoom, and scrolling costs the same as turning a page.
 
-Search runs `mutool run` over the whole document once per query and keeps the match rectangles; the worker draws the
-highlights onto the pages that have matches. The outline is read the same way and cached until the file changes.
+Search has a worker of its own, so that it does not hold up the pages. It hands over the match rectangles as it finds
+them, and the first worker draws the highlights onto the pages that have matches. It keeps the text of up to 400 pages,
+so searching for something else is faster, and stops once it has been idle for 30 seconds. The outline is read by the
+same worker and cached until the file changes.
 
 When keys come faster than pages can be drawn (a held `j`), the page being drawn is finished and shown, and the next
 one drawn is the latest asked for. A page that takes longer than 0.3 s says `rendering…` in the winbar.
@@ -690,7 +693,7 @@ lua/pdf-view/
   search.lua      search results: parsing, stepping, highlight strings (pure)
   positions.lua   reading positions and named marks, kept in stdpath("state")/pdf-view/positions.json
   synctex.lua     running the `synctex` tool (view, edit) and reading what it prints
-  mupdf.lua       async wrapper around mutool, and the worker that keeps a document open
+  mupdf.lua       async wrapper around mutool: the workers that keep a document open, one for its pages, one for search
   kitty.lua       graphics protocol encoding, tmux passthrough
   placeholder.lua Unicode placeholder text
   positioned.lua  zellij, WezTerm, Konsole, iTerm2, VS Code, sixel: the page placed at its window's position, kept in
@@ -700,7 +703,7 @@ lua/pdf-view/
   terminal.lua    terminal detection (environment, XTVERSION, DA1, GUIs), cell size, tmux
   watch.lua       file watching
   health.lua      :checkhealth pdf-view
-scripts/          JavaScript run by `mutool run`: the worker (page geometry, rendering, page text, links), search, outline
+scripts/          JavaScript run by `mutool run`: the worker (page geometry, rendering, page text, links, search, outline)
 doc/pdf-view.txt  :help pdf-view
 tests/            headless suite (`make test`)
 ```

@@ -931,6 +931,55 @@ done
       eq({ 0, false }, { #matches, truncated })
     end)
 
+    it("goes through the pages from one on, either way around, handing over what it finds as it goes", function()
+      for _, case in ipairs({ { from = 3, dir = 1, first = 3 }, { from = 2, dir = -1, first = 1 } }) do
+        local parts = {}
+        local err, matches = await(function(cb)
+          mupdf.search(path, "alpha", 100, cb, {
+            from = case.from,
+            dir = case.dir,
+            on_matches = function(found)
+              parts[#parts + 1] = found
+            end,
+          })
+        end)
+        eq(nil, err)
+        eq(4, #matches)
+        eq(
+          { 1, 1, 3, 4 },
+          vim.tbl_map(function(m)
+            return m.page
+          end, matches),
+          "in reading order all the same"
+        )
+        eq(case.first, parts[1][1].page, "the first page with a match is handed over at once")
+        truthy(#parts[1] < 4)
+        eq(matches, parts[#parts])
+      end
+    end)
+
+    it("stops at the limit counting from the page it starts at", function()
+      local _, found = await(function(cb)
+        mupdf.search(path, "alpha", 2, function(e, matches, truncated)
+          cb(e, { matches[1].page, matches[2].page, truncated })
+        end, { from = 3 })
+      end)
+      eq({ 3, 4, true }, found)
+    end)
+
+    it("stops the process that searched once it is idle", function()
+      find("alpha")
+      eq(true, mupdf.has_worker(path, true))
+      local idle = mupdf.finder_idle
+      mupdf.finder_idle = 20
+      find("gamma")
+      mupdf.finder_idle = idle
+      wait_for(function()
+        return not mupdf.has_worker(path, true)
+      end, "the finder to stop")
+      eq(1, #find("gamma"), "started again when it is needed")
+    end)
+
     it("gives the line of text each match starts on", function()
       local matches = find("alpha")
       eq(
@@ -1033,13 +1082,6 @@ done
       end)
       eq(nil, err)
       eq({}, entries)
-    end)
-
-    it("parses the script's output", function()
-      eq({
-        { depth = 0, page = 2, title = "One" },
-        { depth = 1, page = 9, x = 0.25, y = 0.5, title = "Two words" },
-      }, mupdf.parse_outline("0\t2\t\t\tOne\n1\t9\t0.25\t0.50000\t  Two words \nnot a line\n"))
     end)
 
     it("says where on its page a bookmark leads", function()
@@ -1323,7 +1365,7 @@ done
       mupdf.set_password(locked, nil)
       mupdf.release(locked)
       assert(ok, problem)
-      truthy(#commands >= 3, "mutool was not run: " .. vim.inspect(commands))
+      truthy(#commands >= 2, "mutool was not run: " .. vim.inspect(commands))
       for _, command in ipairs(commands) do
         eq(nil, command:find("secret", 1, true), "the password is on a command line: " .. command)
       end

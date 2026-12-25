@@ -19,12 +19,19 @@ All notable changes to this project are documented here. The format follows
 - Scrolling and zooming are several times faster in kitty and Ghostty on the same machine: pages reach the terminal as
   bare pixels instead of PNGs, whose compression took most of the time. A viewer's rendered pages take up to 192 MB of
   temporary files this way; `raw_pixels = false` goes back to PNGs.
+- A search goes to its first match as soon as it is found, instead of after the whole document was searched. It starts
+  at the page on screen, and the winbar shows `3/17…` while more matches come in. The text of the pages is kept for the
+  next search, which is faster then.
 - Sixel images are encoded in a thread, so a page no longer holds up Neovim while it is encoded.
 
 ### Fixed
 
 - Holding a key down (`j` on a zoomed or width-fitted page, `<PageDown>`) froze the page until the key was let go
   whenever a page took longer to draw than the key took to repeat. The pages drawn on the way are shown now.
+- `/` on a zoomed or width-fitted page could go back to a match above the window: it starts from what is on screen
+  now, and `?` from the bottom of the window.
+- With `continuous`, `n` went back to a match on the page at the top of the window when the current match was on the
+  page below it, and scrolled to matches that were on screen already.
 - `<C-o>` and `<C-i>` can move between different views of the same page. Marks, jumps and reading positions also
   restore a continuous view that crosses a page boundary.
 - In e-books, marks and jumps follow the start of the saved page's text when a change of layout moves it to a

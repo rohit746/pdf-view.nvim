@@ -1,14 +1,12 @@
 --- Thin async wrapper around the `mutool` command line. Page geometry, rendering, page text and links go to a worker
---- per document (`scripts/worker.js`), which keeps the document open between requests; search and the outline run a
---- script each.
+--- per document (`scripts/worker.js`), which keeps the document open between requests; search and the outline go to a
+--- second one, the finder, so that they do not hold up the pages.
 local config = require("pdf-view.config")
 
 local M = {}
 
 local ROOT = vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))))
 local WORKER = vim.fs.joinpath(ROOT, "scripts", "worker.js")
-local SEARCH = vim.fs.joinpath(ROOT, "scripts", "search.js")
-local OUTLINE = vim.fs.joinpath(ROOT, "scripts", "outline.js")
 
 local MAX_PAGE = 2 ^ 31 - 1
 
@@ -52,39 +50,11 @@ local function reason(stderr)
   return message
 end
 
---- Why a finished process counts as failed, or nil when it succeeded. A killed process is a failure too:
---- `vim.system` reports it with exit code 0, and whatever it printed up to then is incomplete.
----@param result vim.SystemCompleted
----@return string?
-local function failure(result)
-  if result.code ~= 0 then
-    return reason(result.stderr)
-  end
-  if result.signal ~= 0 then
-    return ("mutool was killed (signal %d)"):format(result.signal)
-  end
-end
-
---- Run a command asynchronously. Calls `cb` on the main loop, even when the process cannot be started.
----@param cmd string[]
----@param cb fun(result: vim.SystemCompleted)
----@param stdin? string written to the command's standard input
----@return PdfView.Job
-local function run(cmd, cb, stdin)
-  local started, job = pcall(vim.system, cmd, { text = true, stdin = stdin }, vim.schedule_wrap(cb))
-  if started then
-    return job --[[@as PdfView.Job]]
-  end
-  vim.schedule(function()
-    cb({ code = -1, signal = 0, stdout = "", stderr = ("cannot run `%s`: %s"):format(cmd[1], job) })
-  end)
-  return { kill = function() end }
-end
-
 ---@class PdfView.Request
 ---@field id integer
 ---@field lines string[] the request as `worker.js` reads it
 ---@field cb fun(err?: string, result?: string)
+---@field part? fun(result: string) called with what the worker says before it is done
 ---@field done? boolean
 ---@field started? number when the worker was handed it, from `vim.uv.hrtime()`
 ---@field deadline? boolean it was killed before it had run for `M.kill_after`: it is stopped once it has
@@ -99,14 +69,19 @@ end
 
 ---@class PdfView.Worker
 ---@field path string
+---@field last_request? integer id of the last request it was given
 ---@field stamp? string the file as of when the running process opened it
 ---@field exe? string the mutool it runs
 ---@field queue PdfView.Request[] requests waiting for the process
 ---@field process? PdfView.WorkerProcess
+---@field finder? boolean a killed request stops it at once, and it is stopped once it has been idle for a while
 
 --- One worker per document: a `mutool run worker.js` that keeps the document open between requests.
 ---@type table<string, PdfView.Worker>
 local workers = {}
+--- The workers that search documents and read their outlines, started when they are first asked.
+---@type table<string, PdfView.Worker>
+local finders = {}
 
 ---@alias PdfView.Layout number[] `{ width, height, em }`: the page size in points and the text size a reflowable
 --- document is laid out with
@@ -129,6 +104,9 @@ local STDERR_LIMIT = 4096
 --- given the rest of that time to finish: starting another worker opens and parses the document again, which costs
 --- more than most renders.
 M.kill_after = 1000
+
+--- Milliseconds a finder may be idle before it is stopped, which frees the text of the pages it searched.
+M.finder_idle = 30000
 
 ---@param path string
 ---@return string
@@ -169,25 +147,49 @@ local function finish(request, err, result)
   request.cb(err, result)
 end
 
-local pump
+local pump, stop
+
+--- Stop the finder `w` if it does nothing for `M.finder_idle` milliseconds.
+---@param w PdfView.Worker
+local function stop_when_idle(w)
+  local process = w.process
+  if not (w.finder and process) then
+    return
+  end
+  local last = w.last_request
+  vim.defer_fn(function()
+    if w.process == process and not process.current and w.last_request == last then
+      stop(w, "mutool was killed (signal 15)")
+    end
+  end, M.finder_idle)
+end
 
 ---@param w PdfView.Worker
 ---@param process PdfView.WorkerProcess
 ---@param line string
 local function on_answer(w, process, line)
   local request = process.current
-  local id, status, rest = line:match("^@(%d+) (%a+) ?(.*)$")
+  local id, status, result = line:match("^@(%d+) (%a+) ?(.*)$")
   -- id 0 answers a request the worker could not read; it answers in order, so that is the current one
   if process.gone or not request or (tonumber(id) ~= request.id and tonumber(id) ~= 0) then
     return
   end
+  if status == "part" then
+    if request.part then
+      request.part(result)
+    end
+    return
+  end
   process.current = nil
   if status == "ok" then
-    finish(request, nil, rest)
+    finish(request, nil, result)
   else
-    finish(request, (rest:gsub("^%a* ?[Ee]rror: ", "")))
+    finish(request, (result:gsub("^%a* ?[Ee]rror: ", "")))
   end
   pump(w)
+  if not process.current then
+    stop_when_idle(w)
+  end
 end
 
 ---@param w PdfView.Worker
@@ -266,7 +268,7 @@ end
 --- Stop the process of `w`, failing the request it is working on.
 ---@param w PdfView.Worker
 ---@param why string
-local function stop(w, why)
+stop = function(w, why)
   local process = w.process
   if not process then
     return
@@ -318,19 +320,24 @@ end
 ---@param path string
 ---@param request any[] command and arguments, as `worker.js` takes them
 ---@param cb fun(err?: string, result?: string)
+---@param opts? { finder?: boolean, part?: fun(result: string) } `finder`: ask the finder of `path` instead; `part` is
+--- called with each part of an answer that comes in parts
 ---@return PdfView.Job
-local function ask(path, request, cb)
-  local w = workers[path]
+local function ask(path, request, cb, opts)
+  opts = opts or {}
+  local list = opts.finder and finders or workers
+  local w = list[path]
   if not w then
-    w = { path = path, queue = {} }
-    workers[path] = w
+    w = { path = path, queue = {}, finder = opts.finder }
+    list[path] = w
   end
   next_request = next_request + 1
+  w.last_request = next_request
   table.insert(request, 1, passwords[path] or vim.NIL)
   table.insert(request, 1, layouts[path] or vim.NIL)
   table.insert(request, 1, next_request)
   ---@type PdfView.Request
-  local entry = { id = next_request, lines = encode(request), cb = cb }
+  local entry = { id = next_request, lines = encode(request), cb = cb, part = opts.part }
   w.queue[#w.queue + 1] = entry
   vim.schedule(function()
     pump(w)
@@ -361,7 +368,7 @@ local function ask(path, request, cb)
         if wanted and wanted() then
           return false
         end
-        local left = M.kill_after - (vim.uv.hrtime() - entry.started) / 1e6
+        local left = w.finder and 0 or M.kill_after - (vim.uv.hrtime() - entry.started) / 1e6
         if left > 0 then
           if not entry.deadline then
             entry.deadline = true
@@ -388,20 +395,21 @@ local function ask(path, request, cb)
   }
 end
 
---- Stop the worker of `path`, if it has one, and drop what it was asked. The next request starts another.
+--- Stop the workers of `path`, if it has any, and drop what it was asked. The next request starts another.
 ---@param path string
 function M.release(path)
   layouts[path] = nil
-  local w = workers[path]
-  if not w then
-    return
-  end
-  workers[path] = nil
-  local queue = w.queue
-  w.queue = {}
-  stop(w, "mutool was killed (signal 15)")
-  for _, request in ipairs(queue) do
-    finish(request, "mutool was killed (signal 15)")
+  for _, list in ipairs({ workers, finders }) do
+    local w = list[path]
+    if w then
+      list[path] = nil
+      local queue = w.queue
+      w.queue = {}
+      stop(w, "mutool was killed (signal 15)")
+      for _, request in ipairs(queue) do
+        finish(request, "mutool was killed (signal 15)")
+      end
+    end
   end
 end
 
@@ -445,13 +453,6 @@ function M.password_error(err)
   end
 end
 
---- The password of `path` as the standard input of a script, nil without one.
----@param path string
----@return string?
-local function password_input(path)
-  return passwords[path] and (passwords[path] .. "\n") or nil
-end
-
 --- Lay `path` out with `layout` from the next request on, if it is a reflowable document. Other documents ignore it.
 ---@param path string
 ---@param layout PdfView.Layout
@@ -459,24 +460,13 @@ function M.set_layout(path, layout)
   layouts[path] = layout
 end
 
---- The layout of `path` as script arguments: none until one is set.
----@param path string
----@return string[]
-local function layout_args(path)
-  local layout = layouts[path]
-  if not layout then
-    return {}
-  end
-  return vim.tbl_map(function(value)
-    return ("%g"):format(value)
-  end, layout)
-end
-
 --- Whether `path` has a worker process running, for tests.
 ---@param path string
+---@param finder? boolean the one that searches it instead
 ---@return boolean
-function M.has_worker(path)
-  return workers[path] ~= nil and workers[path].process ~= nil
+function M.has_worker(path, finder)
+  local w = (finder and finders or workers)[path]
+  return w ~= nil and w.process ~= nil
 end
 
 --- What a render request answers with: an error, or success once a non-empty PNG exists.
@@ -723,22 +713,53 @@ function M.destination(path, fragment, cb)
   end)
 end
 
---- Find every occurrence of `needle` in the document (ignoring case).
+---@class PdfView.SearchOptions
+---@field from? integer the page to search first, 1 by default: the search goes on from there around the document
+---@field dir? 1|-1 whether it goes forward (the default) or backward
+---@field on_matches? fun(matches: PdfView.Match[]) called with all the matches found so far, as they come in
+
+--- Find every occurrence of `needle` in the document (ignoring case). The matches are in reading order, wherever the
+--- search started.
 ---@param path string
 ---@param needle string
 ---@param limit integer stop after this many matches
 ---@param cb fun(err?: string, matches?: PdfView.Match[], truncated?: boolean)
+---@param opts? PdfView.SearchOptions
 ---@return PdfView.Job
-function M.search(path, needle, limit, cb)
-  local cmd = { config.options.mutool, "run", SEARCH, path, needle, ("%d"):format(limit), unpack(layout_args(path)) }
-  return run(cmd, function(result)
-    local err = failure(result)
+function M.search(path, needle, limit, cb, opts)
+  opts = opts or {}
+  local by_page = {} ---@type table<integer, PdfView.Match[]> a page's matches come together, in reading order
+  local function all()
+    local pages = vim.tbl_keys(by_page)
+    table.sort(pages)
+    local matches = {}
+    for _, page in ipairs(pages) do
+      vim.list_extend(matches, by_page[page])
+    end
+    return matches
+  end
+  local request = { "search", needle, limit, opts.from or 1, opts.dir or 1 }
+  return ask(path, request, function(err, result)
     if err then
       return cb(err)
     end
-    local matches, truncated = require("pdf-view.search").parse(result.stdout)
-    cb(nil, matches, truncated)
-  end, password_input(path))
+    cb(nil, all(), vim.trim(result or "") == "truncated")
+  end, {
+    finder = true,
+    part = function(text)
+      local ok, lines = pcall(vim.json.decode, text)
+      if not ok or type(lines) ~= "string" then
+        return
+      end
+      for _, match in ipairs((require("pdf-view.search").parse(lines))) do
+        by_page[match.page] = by_page[match.page] or {}
+        table.insert(by_page[match.page], match)
+      end
+      if opts.on_matches then
+        opts.on_matches(all())
+      end
+    end,
+  })
 end
 
 ---@class PdfView.OutlineEntry
@@ -748,33 +769,21 @@ end
 ---@field y? number the same as a fraction of the page's height from its top edge
 ---@field title string
 
---- Parse the output of `scripts/outline.js`.
----@param stdout string
----@return PdfView.OutlineEntry[]
-function M.parse_outline(stdout)
-  local entries = {}
-  for line in (stdout or ""):gmatch("[^\r\n]+") do
-    local depth, page, x, y, title = line:match("^(%d+)\t(%d+)\t([^\t]*)\t([^\t]*)\t(.*)$")
-    if depth then
-      entries[#entries + 1] =
-        { depth = tonumber(depth), page = tonumber(page), x = tonumber(x), y = tonumber(y), title = vim.trim(title) }
-    end
-  end
-  return entries
-end
-
 --- The document's outline (bookmarks), empty when it has none.
 ---@param path string
 ---@param cb fun(err?: string, entries?: PdfView.OutlineEntry[])
 ---@return PdfView.Job
 function M.outline(path, cb)
-  return run({ config.options.mutool, "run", OUTLINE, path, unpack(layout_args(path)) }, function(result)
-    local err = failure(result)
+  return ask(path, { "outline" }, function(err, result)
     if err then
       return cb(err)
     end
-    cb(nil, M.parse_outline(result.stdout))
-  end, password_input(path))
+    local ok, entries = pcall(vim.json.decode, result or "")
+    if not ok or type(entries) ~= "table" then
+      return cb("could not read the outline")
+    end
+    cb(nil, entries)
+  end, { finder = true })
 end
 
 return M
