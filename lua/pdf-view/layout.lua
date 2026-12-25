@@ -224,6 +224,7 @@ function M.sheet(infos, gap)
     count = infos[1].count,
     page = infos[1].page,
     last = infos[#infos].page,
+    label = infos[1].label,
     width = x,
     height = height,
     reflowable = false,

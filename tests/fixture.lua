@@ -39,8 +39,9 @@ end
 --- Write a PDF with one page per entry of `pages` (a proper xref table, so no repair warnings).
 ---@param path string
 ---@param pages PdfView.FixturePage[]
----@param opts? { outline?: PdfView.FixtureOutline[], dests?: table<string, PdfView.FixtureOutline> } bookmarks to add,
---- and named destinations (the catalog's /Dests), by name; their `title` is not used
+---@param opts? { outline?: PdfView.FixtureOutline[], dests?: table<string, PdfView.FixtureOutline>, labels?: string }
+--- bookmarks to add, named destinations (the catalog's /Dests), by name (their `title` is not used), and page labels as
+--- the PDF writes them (`0 << /S /r >> 2 << /S /D >>`)
 function M.write(path, pages, opts)
   opts = opts or {}
   local objects = {}
@@ -146,6 +147,9 @@ function M.write(path, pages, opts)
       entries[#entries + 1] = ("/%s %s"):format(name, dest(page_objects[opts.dests[name].page], opts.dests[name]))
     end
     catalog = catalog:gsub(" >>$", (" /Dests << %s >> >>"):format(table.concat(entries, " ")))
+  end
+  if opts.labels then
+    catalog = catalog:gsub(" >>$", (" /PageLabels << /Nums [%s] >> >>"):format(opts.labels))
   end
   objects[1] = catalog
 

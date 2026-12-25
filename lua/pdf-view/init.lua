@@ -184,6 +184,22 @@ function M.goto_page(page, opts)
   return s ~= nil
 end
 
+--- Go to the page that the document in `opts.buf` itself calls `label` ("xii", or "214" for the page with that number
+--- printed on it), or else to that page number. A jump, as `{count}G`.
+---@param label string
+---@param opts? { buf?: integer }
+---@return boolean # whether there was a viewer
+function M.goto_label(label, opts)
+  if type(label) ~= "string" or vim.trim(label) == "" then
+    invalid("label", label, "a non-empty string")
+  end
+  local s = viewer_in((opts or {}).buf)
+  if s then
+    require("pdf-view.actions").goto_label(s, label)
+  end
+  return s ~= nil
+end
+
 --- Zoom the viewer in `opts.buf` to `zoom` times the fitted size, between 1 and `max_zoom`, keeping its fit.
 ---@param zoom number
 ---@param opts? { buf?: integer }
@@ -234,11 +250,25 @@ function M.search(text, opts)
   return s ~= nil
 end
 
+---@class PdfView.Where
+---@field buf integer
+---@field path string
+---@field page integer
+---@field last integer
+---@field count? integer
+---@field fit PdfView.FitMode
+---@field zoom number
+---@field rotation PdfView.Rotation
+---@field label? string
+---@field section? string
+
 --- Where the viewer in `buf` (default: the current buffer) is, nil for other buffers. `page` is the page it is on, or
 --- going to, and `last` the last page on screen with it (the right one of facing pages, else `page`); `count` is nil
---- until the document was read. `fit` and `zoom` are as `set_fit()` and `set_zoom()` take them.
+--- until the document was read. `fit` and `zoom` are as `set_fit()` and `set_zoom()` take them, and `rotation` is in
+--- degrees clockwise. `label` is what the document itself calls the page on screen, when it numbers its pages, and
+--- `section` the title of the section on screen, once the outline was read.
 ---@param buf? integer
----@return { buf: integer, path: string, page: integer, last: integer, count?: integer, fit: PdfView.FitMode, zoom: number }?
+---@return PdfView.Where?
 function M.get(buf)
   buf = (buf == nil or buf == 0) and vim.api.nvim_get_current_buf() or buf
   local viewer = package.loaded["pdf-view.viewer"]
@@ -249,7 +279,19 @@ function M.get(buf)
   local session = require("pdf-view.session")
   local page = s.target or s.page
   local last = s.target and select(2, session.spread_range(s, s.target, s.count)) or (s.last or s.page)
-  return { buf = s.buf, path = s.path, page = page, last = last, count = s.count, fit = s.mode, zoom = s.zoom }
+  local section = require("pdf-view.sections").at(s)
+  return {
+    buf = s.buf,
+    path = s.path,
+    page = page,
+    last = last,
+    count = s.count,
+    fit = s.mode,
+    zoom = s.zoom,
+    rotation = s.rotation,
+    label = not s.target and s.label or nil,
+    section = section and section.title or nil,
+  }
 end
 
 --- Called by plugin/pdf-view.lua: register the commands and the default handler.

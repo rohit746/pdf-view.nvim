@@ -9,7 +9,7 @@
 // by a line of padding longer than the stdio buffer, which pushes the answer out of it. A command that takes a while may
 // answer in parts first, "@<id> part <result>". The worker exits at the end of its input.
 //
-// Search and the outline are asked of a second worker on the same document, so that they do not hold up the pages.
+// Searches are asked of a second worker on the same document, so that they do not hold up the pages.
 //
 // <layout> is [<width>, <height>, <em>] or null. A reflowable document (EPUB, FB2, MOBI) is laid out on pages of
 // <width> x <height> points with <em> point text before the command runs, and again whenever the layout changes; its
@@ -36,7 +36,7 @@
 //     holds everything drawn on the page that is not white: text, images and vector graphics alike. It is found by
 //     rendering the page small and scanning for non-white pixels, so a white rectangle laid over the whole page does
 //     not count as content. A blank page gives the whole page. Width, height and content are of the page turned by
-//     <rotation>.
+//     <rotation>. In a document that numbers its pages itself (i, ii, 1, 2, ...), a tab and the page's label follow.
 //
 //   ["draw", <page>, <width>, <height>, <out.png>, <recolor>, <rotation>]
 //     Renders a whole page to a PNG of exactly <width> x <height> pixels, stretched to it. In this and in "render" and
@@ -105,6 +105,10 @@
 //     line of text that the hit starts on, with its white space collapsed and, on a long line, cut down to the part
 //     around the hit ("…" marks a cut); it is empty when that line is not found. The result is "truncated" when there
 //     are more than <max hits> hits, else empty. The text of the pages is kept for the next search.
+//
+//   ["label", <label>]
+//     The page (1-based) that the document itself calls <label>, such as "xii", the same ignoring case when none is
+//     called exactly that, or 0. A document without page labels has none.
 //
 //   ["outline"]
 //     The bookmarks as a flat JSON array in reading order: {"depth": <0 for the top level>, "page": <1-based page>,
@@ -177,6 +181,36 @@ function layout(size) {
   }
 }
 
+// Whether the document has page labels: MuPDF makes up "1", "2", ... for one without.
+var labelled = null;
+function hasLabels() {
+  if (labelled === null) {
+    labelled = false;
+    try {
+      var labels = openDocument().isPDF() && doc.getTrailer().get("Root").get("PageLabels");
+      labelled = !!labels && String(labels) !== "null" && typeof doc.loadPage(0).getLabel === "function";
+    } catch (e) {
+      labelled = false;
+    }
+  }
+  return labelled;
+}
+
+function pageLabelled(label) {
+  var count = openDocument().countPages();
+  var close = 0;
+  for (var i = 0; hasLabels() && i < count; i++) {
+    var own = doc.loadPage(i).getLabel();
+    if (own === label) {
+      return i + 1;
+    }
+    if (!close && own.toLowerCase() === label.toLowerCase()) {
+      close = i + 1;
+    }
+  }
+  return close;
+}
+
 // The page (1-based, clamped to the document), its bounds and its display list.
 function load(number) {
   var count = openDocument().countPages();
@@ -191,6 +225,7 @@ function load(number) {
   var page = doc.loadPage(number - 1);
   // Not page.run(device, ctm): MuPDF 1.23 (Ubuntu 24.04's package) silently draws nothing that way.
   var entry = { number: number, count: count, bounds: page.getBounds(), list: page.toDisplayList() };
+  entry.label = hasLabels() ? page.getLabel() : "";
   kept.push(entry);
   if (kept.length > KEEP) {
     kept.shift();
@@ -280,7 +315,7 @@ function info(number, content, rotation) {
   if (content) {
     line += " " + contentBox(entry, width, height, rotation).join(" ");
   }
-  return line;
+  return entry.label ? line + "\t" + entry.label.replace(/\s+/g, " ") : line;
 }
 
 function rectangle(x0, y0, x1, y1) {
@@ -852,6 +887,8 @@ function answer(request) {
       return linkDestination(request[2]);
     case "search":
       return search(request[0], request[2], request[3], request[4], request[5]);
+    case "label":
+      return String(pageLabelled(String(request[2])));
     case "outline":
       return outline();
   }

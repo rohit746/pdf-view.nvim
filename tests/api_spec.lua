@@ -169,7 +169,7 @@ describe("api viewers", function()
     local path = make("args", 5)
     local s = open(path)
     eq(
-      { buf = s.buf, path = s.path, page = 1, last = 1, count = 5, fit = "page", zoom = 1 },
+      { buf = s.buf, path = s.path, page = 1, last = 1, count = 5, fit = "page", zoom = 1, rotation = 0 },
       pdf_view.get(),
       "a fresh viewer"
     )

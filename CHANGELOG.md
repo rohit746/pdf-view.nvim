@@ -9,6 +9,12 @@ All notable changes to this project are documented here. The format follows
 
 - `gm` lists your marks by letter, page and view settings and jumps to the one you choose. `gM` lets you pick a mark
   to remove. The actions are `mark_list` and `mark_delete`.
+- `]]` and `[[` go to the next and the previous section of the outline, the winbar names the section on screen, and
+  `gO` marks it (snacks.nvim's picker opens on it). The actions are `section_next` and `section_prev`.
+- PDFs that number their pages themselves (i, ii, 1, 2, ...) show that in the winbar, `xii (14 / 300)`, and `gp` goes
+  to a page by it, or by its place in the file. The action is `goto_page`, and `goto_label()` does it from Lua.
+- `<C-e>` and `<C-y>` scroll a zoomed or fitted page a little. The actions are `line_down` and `line_up`.
+- `get()` also returns the `rotation`, the page's `label` and the title of the `section`.
 - The winbar says `rendering…` when a page takes longer than 0.3 s to appear.
 - Marks `a` to `z` survive restarts alongside the reading positions of the last 100 documents. Each split keeps its
   own marks, and the last change to each letter is saved for next time. Set `remember_position = false` to keep
@@ -22,6 +28,9 @@ All notable changes to this project are documented here. The format follows
 - A search goes to its first match as soon as it is found, instead of after the whole document was searched. It starts
   at the page on screen, and the winbar shows `3/17…` while more matches come in. The text of the pages is kept for the
   next search, which is faster then.
+- `g?` lists the keys in a window that stays until `q`, instead of a notification.
+- The reading position is saved a few seconds after moving, not only when the viewer closes or Neovim exits, so a
+  crash does not lose it.
 - Sixel images are encoded in a thread, so a page no longer holds up Neovim while it is encoded.
 
 ### Fixed
